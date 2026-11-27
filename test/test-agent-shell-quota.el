@@ -194,11 +194,11 @@
 ;;; Mode-Line Indicator Tests
 
 (ert-deftest test-agent-shell-quota/mode-line-segment ()
-  "The indicator labels the quota button and includes cache age."
+  "The indicator labels the quota button without a countdown."
   (let ((agent-shell-quota--cache (make-hash-table :test #'equal))
         (agent-shell-quota-providers '("antigravity" "codex" "claude")))
     (should (equal (substring-no-properties (agent-shell-quota--mode-line-segment))
-                   "quota never"))
+                   "quota"))
     (setf (map-elt agent-shell-quota--cache "antigravity")
           (agent-shell-quota--parse-output
            "antigravity" test-agent-shell-quota--antigravity-json 1000.0))
@@ -208,11 +208,73 @@
     (setf (map-elt agent-shell-quota--cache "claude")
           (agent-shell-quota--parse-output
            "claude" test-agent-shell-quota--claude-enterprise-json 1000.0))
-    (cl-letf (((symbol-function 'float-time) (lambda (&optional _) 1120.0)))
-      (let ((seg (agent-shell-quota--mode-line-segment)))
-        (should (equal (substring-no-properties seg) "quota 2m"))
-        (should (string-match-p "Agy:45% Cdx:60% Cld:35%"
-                                (get-text-property 0 'help-echo seg)))))))
+    (let ((seg (agent-shell-quota--mode-line-segment)))
+      (should (equal (substring-no-properties seg) "quota"))
+      (should (string-match-p "Agy:45% Cdx:60% Cld:35%"
+                              (get-text-property 0 'help-echo seg))))))
+
+(ert-deftest test-agent-shell-quota/buffer-segment ()
+  "Agent-shell buffers render clickable remaining percentages for their provider."
+  (let ((agent-shell-quota--cache (make-hash-table :test #'equal))
+        (agent-shell-quota-providers '("antigravity" "codex" "claude")))
+    (setf (map-elt agent-shell-quota--cache "antigravity")
+          (agent-shell-quota--parse-output
+           "antigravity" test-agent-shell-quota--antigravity-json 1000.0))
+    (setf (map-elt agent-shell-quota--cache "codex")
+          (agent-shell-quota--parse-output
+           "codex" test-agent-shell-quota--codex-json 1000.0))
+    (setf (map-elt agent-shell-quota--cache "claude")
+          (agent-shell-quota--parse-output
+           "claude" test-agent-shell-quota--claude-enterprise-json 1000.0))
+    ;; Non-agent-shell buffers return nil
+    (with-temp-buffer
+      (should-not (agent-shell-quota-buffer-segment)))
+    ;; Codex shows 5h/weekly remaining and binds mouse-1 to the quota popin
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . codex)))))
+      (let* ((seg (agent-shell-quota-buffer-segment))
+             (km (get-text-property 0 'local-map seg)))
+        (should (equal (substring-no-properties seg) "40%/70%"))
+        (should (eq (lookup-key km [mode-line mouse-1]) 'agent-shell-quota))
+        (should (eq (lookup-key km [mode-line mouse-3]) 'agent-shell-quota-dispatch))))
+    ;; Claude maps claude-code -> claude and shows single percentage remaining
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . claude-code)))))
+      (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                     "65%")))
+    ;; Antigravity selects matching model family windows
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . antigravity)))))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "gemini-4-hydrogen")))
+        (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                       "55%/68%")))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "claude-4-sonnet")))
+        (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                       "100%/100%"))))
+    ;; Unconfigured provider returns nil
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . cursor)))))
+      (should-not (agent-shell-quota-buffer-segment)))))
+
+(ert-deftest test-agent-shell-quota/model-selection-ignores-search-case-setting ()
+  "Model-family selection is independent of buffer-local search settings."
+  (with-temp-buffer
+    (setq-local agent-shell--state '((:agent-config . ((:identifier . antigravity)))))
+    (let* ((case-fold-search nil)
+           (entry (agent-shell-quota--parse-output
+                   "antigravity" test-agent-shell-quota--antigravity-json 1000.0))
+           (windows (agent-shell-quota-entry-windows entry)))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "CLAUDE-4-SONNET")))
+        (should (equal (seq-map #'agent-shell-quota-window-label
+                               (agent-shell-quota--select-buffer-windows "antigravity" windows))
+                       '("Claude/GPT 5-hour" "Claude/GPT weekly")))))))
 
 (ert-deftest test-agent-shell-quota/capacity-bars ()
   "Capacity inverts the displayed percentage while retaining usage severity."
@@ -395,7 +457,7 @@
     (should (eq (lookup-key keymap [mode-line mouse-1]) 'agent-shell-quota))
     (should (eq (lookup-key keymap [mode-line mouse-3])
                 'agent-shell-quota-dispatch))
-    (should (string-match-p "never" text))))
+    (should (equal (substring-no-properties text) "quota"))))
 
 (ert-deftest test-agent-shell-quota/mode-line-rendering ()
   "Redisplay evaluates the misc symbol and preserves its mouse properties."
@@ -403,7 +465,7 @@
   (unless noninteractive
     (let* ((agent-shell-quota--cache (make-hash-table :test #'equal))
            (text (format-mode-line '("" agent-shell-quota--mode-line))))
-      (should (string-match-p "quota never" text))
+      (should (equal (substring-no-properties text) "quota"))
       (should (keymapp (get-text-property 0 'local-map text))))))
 
 (ert-deftest test-agent-shell-quota/background-refresh-error ()

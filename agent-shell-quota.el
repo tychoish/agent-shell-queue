@@ -33,6 +33,9 @@
 (require 'tabulated-list)
 (require 'transient)
 
+(defvar agent-shell--state)
+(declare-function agent-shell--current-model-id "agent-shell" (state))
+
 ;;; Customization
 
 (defgroup agent-shell-quota nil
@@ -742,8 +745,78 @@ seconds.  Click to open a report popup; right-click to open the quota menu."
     (when percents
       (apply #'max percents))))
 
+(defun agent-shell-quota--buffer-provider ()
+  "Return the configured quota provider for the current `agent-shell' buffer."
+  (when (and (derived-mode-p 'agent-shell-mode)
+             (boundp 'agent-shell--state)
+             agent-shell--state)
+    (let* ((ident (map-nested-elt agent-shell--state '(:agent-config :identifier)))
+           (candidate (pcase ident
+                        ('claude-code "claude")
+                        ('gemini-cli "gemini")
+                        ((pred symbolp) (symbol-name ident))
+                        (_ nil))))
+      (when (and candidate (member candidate agent-shell-quota-providers))
+        candidate))))
+
+(defun agent-shell-quota--select-buffer-windows (provider windows)
+  "Select display WINDOWS for PROVIDER in the current `agent-shell' buffer."
+  (let* ((case-fold-search t)
+         (model (when (and (boundp 'agent-shell--state)
+                           agent-shell--state
+                           (fboundp 'agent-shell--current-model-id))
+                  (agent-shell--current-model-id agent-shell--state)))
+         (matched (cond
+                   ((not (equal provider "antigravity")) windows)
+                   ((and (stringp model)
+                         (string-match-p "claude\\|gpt\\|opus\\|sonnet\\|haiku" model))
+                    (seq-filter (lambda (w)
+                                  (string-match-p "claude\\|gpt"
+                                                  (or (agent-shell-quota-window-label w) "")))
+                                windows))
+                   (t
+                    (seq-filter (lambda (w)
+                                  (string-match-p "gemini"
+                                                  (or (agent-shell-quota-window-label w) "")))
+                                windows)))))
+    (seq-take (or matched windows) 2)))
+
+;;;###autoload
+(defun agent-shell-quota-buffer-segment ()
+  "Render remaining quota percentages for the current `agent-shell' buffer.
+Returns nil outside configured `agent-shell' buffers or when cached quota
+data is unavailable.  Reads strictly from `agent-shell-quota--cache'."
+  (when-let* ((provider (agent-shell-quota--buffer-provider))
+              (entry (map-elt agent-shell-quota--cache provider))
+              ((eq (agent-shell-quota-entry-status entry) 'ok))
+              (windows (seq-filter (lambda (w)
+                                     (numberp (agent-shell-quota-window-used-percent w)))
+                                   (agent-shell-quota-entry-windows entry)))
+              (selected (agent-shell-quota--select-buffer-windows provider windows)))
+    (let ((parts (seq-map
+                  (lambda (win)
+                    (let* ((used (agent-shell-quota-window-used-percent win))
+                           (remaining (max 0.0 (- 100.0 used))))
+                      (propertize (format "%.0f%%" remaining)
+                                  'face (agent-shell-quota--usage-face used))))
+                  selected))
+          (details (seq-map
+                    (lambda (win)
+                      (let* ((used (agent-shell-quota-window-used-percent win))
+                             (remaining (max 0.0 (- 100.0 used))))
+                        (format "%s: %.0f%%"
+                                (or (agent-shell-quota-window-label win) "Quota")
+                                remaining)))
+                    windows)))
+      (propertize
+       (string-join parts "/")
+       'local-map agent-shell-quota--mode-line-map
+       'mouse-face 'mode-line-highlight
+       'help-echo (format "%s quota (%% remaining)\n%s\nmouse-1: Quota report; mouse-3: Quota menu"
+                          provider (string-join details " | "))))))
+
 (defun agent-shell-quota--mode-line-segment ()
-  "Render a quota menu button with cache age for the mode line.
+  "Render a clickable quota button for the mode line.
 Reads strictly from `agent-shell-quota--cache' without spawning I/O."
   (let ((parts
          (seq-map
@@ -765,10 +838,10 @@ Reads strictly from `agent-shell-quota--cache' without spawning I/O."
                           "not fetched")))))
           agent-shell-quota-providers)))
     (propertize
-     (concat "quota " (agent-shell-quota--cache-age))
+     "quota"
      'local-map agent-shell-quota--mode-line-map
      'mouse-face 'mode-line-highlight
-     'help-echo (format "%s: %s\nAge of oldest successful provider refresh\nmouse-1: Quota report; mouse-3: Quota menu"
+     'help-echo (format "%s: %s\nmouse-1: Quota report; mouse-3: Quota menu"
                         (if (eq agent-shell-quota-display 'capacity)
                             "Capacity (% remaining)"
                           "Usage (% used)")
