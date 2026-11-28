@@ -3128,8 +3128,9 @@ When dispatched the item pauses the queue and alerts; use
       (agent-shell-queue--refresh-buffer)
       (message "Compact item inserted into %s queue" buf-name))))
 
-(defun agent-shell-queue-mark-done (id)
+(defun agent-shell-queue-mark-done (id &optional response)
   "Mark item ID as done without dispatching it through the LLM.
+Record nonempty RESPONSE before completing the item.
 If the item is a compact item that paused a session, the session is resumed
 and the queue advances to the next item."
   (when-let* ((pair (agent-shell-queue--item-by-id id))
@@ -3140,6 +3141,8 @@ and the queue advances to the next item."
       (user-error "Item %s is already done" id))
 
     (agent-shell-queue--assert-not-running item)
+    (when (and response (not (string-empty-p response)))
+      (setf (agent-shell-queue-item-response item) response))
     (agent-shell-queue--mark-item-done buf-name item 'manual)
 
     (when (member (cons buf-name id) agent-shell-queue--compact-running)

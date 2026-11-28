@@ -87,6 +87,38 @@
                        "aborted"))
         (should (equal aborted '("known" t)))))))
 
+(ert-deftest asq-mcp-finish-does-not-change-rejected-item-test ()
+  (dolist (status '(running done))
+    (let ((item (agent-shell-queue-item--make :id "known" :status status
+                                              :response "original")))
+      (asq-mcp-test--with-stubs item
+        (cl-letf (((symbol-function 'agent-shell-queue--item-by-id)
+                   (lambda (_id) (cons "no-such-buffer" item))))
+          (should (equal (plist-get (asq-mcp-test--call
+                                     'asq_finish '(:id "known" :response "new"))
+                                    :status)
+                         "error"))
+          (should (equal (agent-shell-queue-item-response item) "original")))))))
+
+(ert-deftest asq-mcp-finish-saves-response-test ()
+  (let ((item (agent-shell-queue-item--make :id "known" :status 'active))
+        saved-response)
+    (asq-mcp-test--with-stubs item
+      (cl-letf (((symbol-function 'agent-shell-queue--item-by-id)
+                 (lambda (_id) (cons "no-such-buffer" item)))
+                ((symbol-function 'agent-shell-queue--mark-item-done)
+                 (lambda (_buffer task _outcome)
+                   (setf (agent-shell-queue-item-status task) 'done)))
+                ((symbol-function 'agent-shell-queue--save)
+                 (lambda () (setq saved-response (agent-shell-queue-item-response item))))
+                ((symbol-function 'agent-shell-queue--refresh-buffer) #'ignore))
+        (should (equal (plist-get (asq-mcp-test--call
+                                   'asq_finish '(:id "known" :response "answer"))
+                                  :status)
+                       "ok"))
+        (should (eq (agent-shell-queue-item-status item) 'done))
+        (should (equal saved-response "answer"))))))
+
 (ert-deftest asq-abort-transitions-running-item-test ()
   (let ((item (agent-shell-queue-item--make :id "known" :status 'running))
         resumed paused)

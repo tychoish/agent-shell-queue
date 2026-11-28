@@ -45,7 +45,7 @@
 (declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
 (declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
-(declare-function agent-shell-queue-mark-done "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-mark-done "agent-shell-queue-core" (id &optional response))
 (declare-function agent-shell-queue-move-down "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-move-up "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-pause "agent-shell-queue-core" ())
@@ -278,15 +278,12 @@ Return an error plist when ID is unknown, or when BODY signals an error."
          (pair (agent-shell-queue-get-item-by-id id)))
     (if (not pair)
         (list :status "error" :error (format "No item found with id %s" id))
-      (let ((item (cdr pair)))
-        (when (and resp (not (string-empty-p resp)))
-          (setf (agent-shell-queue-item-response item) resp))
-        (condition-case err
-            (progn
-              (agent-shell-queue-mark-done id)
-              (list :status "ok" :id id :status "done"))
-          (error
-           (list :status "error" :error (error-message-string err))))))))
+      (condition-case err
+          (progn
+            (agent-shell-queue-mark-done id resp)
+            (list :status "ok" :id id :status "done"))
+        (error
+         (list :status "error" :error (error-message-string err)))))))
 
 ;; 9. asq_edit
 (mcpkit-register-tool 'asq_edit 'asq
