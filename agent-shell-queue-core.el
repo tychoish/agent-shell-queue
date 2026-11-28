@@ -1344,16 +1344,23 @@ PROMPT overrides the default completion prompt.  Useful for debugging."
     (setf (agent-shell-queue-store-items agent-shell-queue--store)
           (append (agent-shell-queue-store-items agent-shell-queue--store) (list (list bucket-name item))))))
 
-(defun agent-shell-queue-add (prompt buf &optional background delay-before delay-after)
+(defun agent-shell-queue-add (prompt buf &optional background delay-before delay-after from-id)
   "Add a new active item for PROMPT destined for BUF.  Save and refresh.
 When BACKGROUND is non-nil the item is flagged for sub-agent execution.
 Optional DELAY-BEFORE and DELAY-AFTER specify per-task pre-dispatch and
-post-completion delays in seconds.
+post-completion delays in seconds.  FROM-ID links the new item as a follow-up.
 Registers a `turn-complete' subscription on BUF if one is not already active."
   (with-agent-shell-queue
     (let ((item (agent-shell-queue--make-item prompt background 'prompt delay-before delay-after)))
       (setf (agent-shell-queue-item-directory item)
             (buffer-local-value 'default-directory buf))
+      (when (and from-id (not (string-empty-p from-id)))
+        (setf (agent-shell-queue-item-reenqueued-from item) from-id)
+        (when-let* ((old-pair (agent-shell-queue--item-by-id from-id))
+                    (old-item (cdr old-pair)))
+          (setf (agent-shell-queue-item-reenqueued-as old-item)
+                (append (agent-shell-queue-item-reenqueued-as old-item)
+                        (list (agent-shell-queue-item-id item))))))
       (agent-shell-queue--add-item-to-bucket (buffer-name buf) item)
       (agent-shell-queue--ensure-subscription buf)
       item)))

@@ -41,7 +41,7 @@
 (declare-function agent-shell-queue-item-status "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-store-items "agent-shell-queue-core" (store))
 (declare-function agent-shell-queue-abort "agent-shell-queue-core" (id &optional force))
-(declare-function agent-shell-queue-add "agent-shell-queue-core" (prompt buf &optional background delay-before delay-after))
+(declare-function agent-shell-queue-add "agent-shell-queue-core" (prompt buf &optional background delay-before delay-after from-id))
 (declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
 (declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
@@ -161,20 +161,11 @@ Return an error plist when ID is unknown, or when BODY signals an error."
   (let* ((prompt (plist-get args :prompt))
          (buf-name (plist-get args :buffer))
          (from-id (plist-get args :from_id))
-         (background (plist-get args :background))
+         (background (eq (plist-get args :background) t))
          (buf (or (get-buffer buf-name)
                   (user-error "No buffer named %s" buf-name)))
-         (item (agent-shell-queue-add prompt buf))
+         (item (agent-shell-queue-add prompt buf background nil nil from-id))
          (new-id (agent-shell-queue-item-id item)))
-    (when background
-      (setf (agent-shell-queue-item-background item) t))
-    (when (and from-id (not (string-empty-p from-id)))
-      (setf (agent-shell-queue-item-reenqueued-from item) from-id)
-      (when-let* ((old-pair (agent-shell-queue-get-item-by-id from-id))
-                  (old-item (cdr old-pair)))
-        (setf (agent-shell-queue-item-reenqueued-as old-item)
-              (append (agent-shell-queue-item-reenqueued-as old-item) (list new-id)))))
-    (agent-shell-queue--save)
     (list :status "ok"
           :id new-id
           :buffer buf-name

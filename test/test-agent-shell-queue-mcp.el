@@ -36,6 +36,46 @@
       (let ((res (asq-mcp-test--call tool '(:id "nope" :prompt "p" :direction "up" :background t))))
         (should (equal (plist-get res :status) "error"))))))
 
+(ert-deftest asq-mcp-enqueue-delegates-options-test ()
+  (with-temp-buffer
+    (let ((item (agent-shell-queue-item--make :id "new"))
+          called)
+      (cl-letf (((symbol-function 'agent-shell-queue-mcp--ensure-queue) #'ignore)
+                ((symbol-function 'agent-shell-queue-add)
+                 (lambda (&rest args) (setq called args) item)))
+        (asq-mcp-test--call 'asq_enqueue
+                            (list :buffer (buffer-name) :prompt "work"
+                                  :background :json-false :from_id "old"))
+        (should (equal called (list "work" (current-buffer) nil nil nil "old")))
+        (asq-mcp-test--call 'asq_enqueue
+                            (list :buffer (buffer-name) :prompt "work" :background t))
+        (should (equal called (list "work" (current-buffer) t nil nil nil)))))))
+
+(ert-deftest asq-add-preserves-follow-up-lineage-test ()
+  (with-temp-buffer
+    (let ((old-item (agent-shell-queue-item--make :id "old"))
+          (new-item (agent-shell-queue-item--make :id "new" :background t))
+          saved)
+      (cl-letf (((symbol-function 'agent-shell-queue--ensure-loaded) #'ignore)
+                ((symbol-function 'agent-shell-queue--save)
+                 (lambda ()
+                   (setq saved (list (agent-shell-queue-item-reenqueued-from new-item)
+                                     (agent-shell-queue-item-reenqueued-as old-item)))))
+                ((symbol-function 'agent-shell-queue--refresh-buffer) #'ignore)
+                ((symbol-function 'agent-shell-queue--ensure-subscription) #'ignore)
+                ((symbol-function 'agent-shell-queue--add-item-to-bucket) #'ignore)
+                ((symbol-function 'agent-shell-queue--make-item)
+                 (lambda (_prompt background &rest _)
+                   (should background)
+                   new-item))
+                ((symbol-function 'agent-shell-queue--item-by-id)
+                 (lambda (_id) (cons (buffer-name) old-item))))
+        (should (eq (agent-shell-queue-add "work" (current-buffer) t nil nil "old")
+                    new-item))
+        (should (equal (agent-shell-queue-item-reenqueued-from new-item) "old"))
+        (should (equal (agent-shell-queue-item-reenqueued-as old-item) '("new")))
+        (should (equal saved '("old" ("new"))))))))
+
 (ert-deftest asq-mcp-cancel-delegates-running-item-test ()
   (let ((item (agent-shell-queue-item--make :id "known" :status 'running))
         aborted)
