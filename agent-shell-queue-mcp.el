@@ -40,8 +40,8 @@
 (declare-function agent-shell-queue-item-response "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-item-status "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-store-items "agent-shell-queue-core" (store))
-(declare-function agent-shell-queue-abort "agent-shell-queue-core" (id &optional force))
 (declare-function agent-shell-queue-add "agent-shell-queue-core" (prompt buf &optional background delay-before delay-after from-id))
+(declare-function agent-shell-queue-cancel "agent-shell-queue-core" (id &optional force))
 (declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
 (declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
@@ -54,7 +54,6 @@
 (declare-function agent-shell-queue-move-up "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-pause "agent-shell-queue-core" ())
 (declare-function agent-shell-queue-reenqueue "agent-shell-queue-core" (id))
-(declare-function agent-shell-queue-remove "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-resume "agent-shell-queue-core" ())
 (declare-function agent-shell-queue-session-pause "agent-shell-queue-core" (&optional buf))
 (declare-function agent-shell-queue-session-resume "agent-shell-queue-core" (&optional buf))
@@ -219,23 +218,12 @@ Return an error plist when ID is unknown, or when BODY signals an error."
                   :properties (:id (:type "string" :description "ID of item to cancel or abort"))
                   :required ["id"])
   (agent-shell-queue-mcp--ensure-queue)
-  (let* ((id (plist-get args :id))
-         (pair (agent-shell-queue-get-item-by-id id)))
-    (if (not pair)
-        (list :status "error" :error (format "No item found with id %s" id))
-      (let* ((buf-name (car pair))
-             (item (cdr pair))
-             (status (agent-shell-queue-item-status item)))
-        (pcase status
-          ('running
-           (agent-shell-queue-abort id t)
-           (list :status "ok" :id id :action "aborted" :buffer buf-name))
-          ('interjecting
-           (agent-shell-queue-interjection-abort id)
-           (list :status "ok" :id id :action "aborted" :buffer buf-name))
-          (_
-           (agent-shell-queue-remove id)
-           (list :status "ok" :id id :action "removed" :buffer buf-name)))))))
+  (let ((id (plist-get args :id)))
+    (condition-case err
+        (let ((result (agent-shell-queue-cancel id t)))
+          (list :status "ok" :id id :action (plist-get result :action)
+                :buffer (plist-get result :buffer)))
+      (user-error (list :status "error" :error (error-message-string err))))))
 
 ;; 7. asq_defer
 (mcpkit-register-tool 'asq_defer 'asq

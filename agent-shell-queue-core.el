@@ -1759,6 +1759,28 @@ When NO-INTERRUPT is non-nil, the shell is already unavailable."
     (agent-shell-queue--insert-resume-task buf-name item)
     (agent-shell-queue--pause-and-save buf-name)))
 
+(defun agent-shell-queue-cancel (id &optional force)
+  "Cancel item ID, aborting live work or removing other items.
+When FORCE is non-nil, do not ask for confirmation when aborting.
+Return a plist containing the action taken and the buffer name."
+  (agent-shell-queue--ensure-loaded)
+  (let* ((pair (or (agent-shell-queue--item-by-id id)
+                   (user-error "No item found with id %s" id)))
+         (buffer (car pair))
+         (status (agent-shell-queue-item-status (cdr pair)))
+         (action (pcase status
+                   ('running (agent-shell-queue-abort id force) "aborted")
+                   ('interjecting
+                    (when (and (not force) (plist-get agent-shell-queue--interjection-state :sent))
+                      (when-let* ((buf (get-buffer buffer)))
+                        (with-current-buffer buf
+                          (unless (agent-shell-interrupt-confirmed-p)
+                            (user-error "Abort canceled")))))
+                    (agent-shell-queue-interjection-abort id)
+                    "aborted")
+                   (_ (agent-shell-queue-remove id) "removed"))))
+    (list :action action :buffer buffer)))
+
 (defun agent-shell-queue--recover-interjections ()
   "Abort interrupted interjections restored without their transient state."
   (let (recovered)
