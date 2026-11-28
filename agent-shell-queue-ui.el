@@ -2058,15 +2058,7 @@ Pauses the session queue — call `agent-shell-queue-session-resume' to restart.
               (pair (agent-shell-queue--item-by-id id))
               (item (cdr pair))
               ((eq (agent-shell-queue-item-status item) 'running)))
-    (let ((buf-name (car pair)))
-      (when-let* ((buf (get-buffer buf-name))
-                  (_ (buffer-live-p buf)))
-        (with-current-buffer buf
-          (agent-shell-interrupt)))
-      (setf (agent-shell-queue-item-status item) 'aborted)
-      (setf (agent-shell-queue-item-outcome item) 'canceled)
-      (agent-shell-queue--insert-resume-task buf-name item)
-      (agent-shell-queue--pause-and-save buf-name))))
+    (agent-shell-queue-abort id)))
 
 (defun agent-shell-queue-item-view-abort ()
   "Interrupt the running displayed item and mark it as aborted.
@@ -2077,16 +2069,8 @@ Pauses the session queue — call `agent-shell-queue-session-resume' to restart.
               (item (cdr pair))
               ((eq (agent-shell-queue-item-status item) 'running)))
 
-    (let ((buf-name (car pair)))
-      (when-let* ((buf (get-buffer buf-name))
-                  (_ (buffer-live-p buf)))
-        (with-current-buffer buf
-          (agent-shell-interrupt)))
-      (setf (agent-shell-queue-item-status item) 'aborted)
-      (setf (agent-shell-queue-item-outcome item) 'canceled)
-      (agent-shell-queue--insert-resume-task buf-name item)
-      (agent-shell-queue--pause-and-save buf-name)
-      (agent-shell-queue-item-view-refresh))))
+    (agent-shell-queue-abort id)
+    (agent-shell-queue-item-view-refresh)))
 
 ;; Transient predicates
 

@@ -1588,6 +1588,26 @@ Drops the subscription on the old bucket if it empties; ensures one on the new."
   (agent-shell-queue--save)
   (agent-shell-queue--refresh-buffer))
 
+(defun agent-shell-queue-abort (id &optional force)
+  "Interrupt running item ID, create a resume task, and pause its session.
+When FORCE is non-nil, do not ask for confirmation."
+  (agent-shell-queue--ensure-loaded)
+  (let* ((pair (or (agent-shell-queue--item-by-id id)
+                   (user-error "No item found with id %s" id)))
+         (buf-name (car pair))
+         (item (cdr pair)))
+    (unless (eq (agent-shell-queue-item-status item) 'running)
+      (user-error "Item %s is not running" id))
+    (when-let* ((buf (get-buffer buf-name)))
+      (with-current-buffer buf
+        (unless (or force (agent-shell-interrupt-confirmed-p))
+          (user-error "Abort canceled"))
+        (agent-shell-interrupt t)))
+    (setf (agent-shell-queue-item-status item) 'aborted
+          (agent-shell-queue-item-outcome item) 'canceled)
+    (agent-shell-queue--insert-resume-task buf-name item)
+    (agent-shell-queue--pause-and-save buf-name)))
+
 (defun agent-shell-queue--alert (message &rest args)
   "Send an alert notification with MESSAGE and ARGS using `alert`.
 Intercepts and logs any notification backend error."

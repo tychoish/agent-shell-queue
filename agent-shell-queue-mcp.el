@@ -28,6 +28,8 @@
 (require 'seq)
 (require 'mcpkit)
 
+(declare-function agent-shell-queue-abort "agent-shell-queue-core" (id &optional force))
+
 (defgroup agent-shell-queue-mcp nil
   "Agent Shell Queue (asq) MCP service integration."
   :group 'mcpkit
@@ -48,18 +50,6 @@
     (require 'agent-shell-queue))
   (when (fboundp 'agent-shell-queue--ensure-loaded)
     (agent-shell-queue--ensure-loaded)))
-
-(defun agent-shell-queue-mcp--abort (buf-name item)
-  "Interrupt running ITEM in BUF-NAME, mark it aborted, and pause that session."
-  (when-let* ((buf (get-buffer buf-name))
-              (_ (buffer-live-p buf)))
-    (with-current-buffer buf
-      (when (fboundp 'agent-shell-interrupt)
-        (agent-shell-interrupt))))
-  (setf (agent-shell-queue-item-status item) 'aborted)
-  (setf (agent-shell-queue-item-outcome item) 'canceled)
-  (agent-shell-queue--insert-resume-task buf-name item)
-  (agent-shell-queue--pause-and-save buf-name))
 
 (defmacro agent-shell-queue-mcp--with-item (id pair &rest body)
   "Run BODY with PAIR bound to the (BUFFER . ITEM) for ID.
@@ -235,7 +225,7 @@ Return an error plist when ID is unknown, or when BODY signals an error."
              (status (agent-shell-queue-item-status item)))
         (if (eq status 'running)
             (progn
-              (agent-shell-queue-mcp--abort buf-name item)
+              (agent-shell-queue-abort id t)
               (list :status "ok" :id id :action "aborted" :buffer buf-name))
           (agent-shell-queue-remove id)
           (list :status "ok" :id id :action "removed" :buffer buf-name))))))
