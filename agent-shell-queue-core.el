@@ -1428,6 +1428,7 @@ Returns t to proceed, nil to skip.  When user answers \\='a\\=', sets
   "Toggle status of item ID between `active' and `blocked.skip'.  Save."
   (when-let* ((pair (agent-shell-queue--item-by-id id))
               (item (cdr pair)))
+    (agent-shell-queue--assert-not-running item)
     (setf (agent-shell-queue-item-status item)
           (if (eq (agent-shell-queue-item-status item) 'active)
               'blocked.skip
@@ -1463,6 +1464,7 @@ For blocked.task, cascades active to subsequent blocked.dep items."
   "Replace the args of item ID with NEW-PROMPT.  Save."
   (agent-shell-queue--ensure-loaded)
   (when-let* ((pair (agent-shell-queue--item-by-id id)))
+    (agent-shell-queue--assert-not-running (cdr pair))
     (setf (agent-shell-queue-item-args (cdr pair)) (agent-shell-queue--clean-args new-prompt))
     (agent-shell-queue--save)))
 
@@ -1720,8 +1722,9 @@ Return the (buffer name . item) pair."
                       (plist-get agent-shell-queue--interjection-state :id) buf))
     t))
 
-(defun agent-shell-queue-interjection-abort (id)
-  "Abort the pending interjection for ID and queue a blocked resume task."
+(defun agent-shell-queue-interjection-abort (id &optional no-interrupt)
+  "Abort the pending interjection for ID and queue a blocked resume task.
+When NO-INTERRUPT is non-nil, the shell is already unavailable."
   (let* ((pair (or (agent-shell-queue--item-by-id id)
                    (user-error "No item found with id %s" id)))
          (item (cdr pair))
@@ -1729,6 +1732,9 @@ Return the (buffer name . item) pair."
     (unless (and (eq (agent-shell-queue-item-status item) 'interjecting)
                  (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue))
       (user-error "Item %s has no pending interjection" id))
+    (when (and (not no-interrupt) (plist-get agent-shell-queue--interjection-state :sent))
+      (when-let* ((buf (get-buffer buf-name)))
+        (with-current-buffer buf (agent-shell-interrupt t))))
     (setf (agent-shell-queue-item-status item) 'aborted
           (agent-shell-queue-item-completed item) (float-time)
           (agent-shell-queue-item-outcome item) 'interrupted
@@ -2453,7 +2459,7 @@ Running item → aborted with auto-resume task; active items → blocked.runner.
                 ('interjecting
                  (when (equal (agent-shell-queue-item-id item)
                               (plist-get agent-shell-queue--interjection-state :id))
-                   (agent-shell-queue-interjection-abort (agent-shell-queue-item-id item))))
+                   (agent-shell-queue-interjection-abort (agent-shell-queue-item-id item) t)))
                 ('running
                  (setf (agent-shell-queue-item-completed item) (float-time))
                  (setf (agent-shell-queue-item-status item) 'aborted)
@@ -2770,9 +2776,9 @@ for a live replacement."
 ;; Running guard
 
 (defun agent-shell-queue--assert-not-running (item)
-  "Signal `user-error' if ITEM status is `running'.
+  "Signal `user-error' if ITEM is running or interjecting.
 Running items may only be interrupted via the abort command."
-  (when (eq (agent-shell-queue-item-status item) 'running)
+  (when (memq (agent-shell-queue-item-status item) '(running interjecting))
     (user-error "Cannot modify a running item; abort it first")))
 
 (defun agent-shell-queue--parse-yaml-item (item-h snapshot)

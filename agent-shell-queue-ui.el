@@ -3360,6 +3360,12 @@ Strips the read-only header by looking for the separator line."
 (defun agent-shell-queue-interjection-close ()
   "Close interjection buffer with choice of handling interrupted task."
   (interactive)
+  (unless (and agent-shell-queue-interjection--item
+               (eq (agent-shell-queue-item-status agent-shell-queue-interjection--item) 'interjecting)
+               (equal (agent-shell-queue-item-id agent-shell-queue-interjection--item)
+                      (plist-get agent-shell-queue--interjection-state :id)))
+    (kill-buffer (current-buffer))
+    (user-error "Interjection is no longer active"))
   (let* ((item agent-shell-queue-interjection--item)
          (shell-buf agent-shell-queue-interjection--shell)
          (buf-name (buffer-name shell-buf))
@@ -3377,6 +3383,11 @@ Strips the read-only header by looking for the separator line."
               . "Mark item aborted; queue a blocked resume task; stay paused"))
            :prompt "Interjection abort: "
            :require-match t)))
+    (unless (and (eq (agent-shell-queue-item-status item) 'interjecting)
+                 (equal (agent-shell-queue-item-id item)
+                        (plist-get agent-shell-queue--interjection-state :id)))
+      (kill-buffer (current-buffer))
+      (user-error "Interjection is no longer active"))
     (pcase choice
       ("resume previous work"
        (let ((agent-shell-queue-interjection-continuation-suffix nil))

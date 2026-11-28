@@ -957,6 +957,17 @@ which populates item.response from the shell buffer content."
     (agent-shell-queue-defer "q-1")
     (should (eq 'active (agent-shell-queue-item-status (cadar (agent-shell-queue-store-items agent-shell-queue--store)))))))
 
+(ert-deftest agent-shell-queue/live-items-reject-defer-and-edit ()
+  (agent-shell-queue-test/isolate-no-sub
+    (dolist (status '(running interjecting))
+      (let ((item (agent-shell-queue-test/make-item "q-1" "original" status)))
+        (setf (agent-shell-queue-store-items agent-shell-queue--store)
+              (list (list "buf" item)))
+        (should-error (agent-shell-queue-defer "q-1") :type 'user-error)
+        (should-error (agent-shell-queue-edit "q-1" "changed") :type 'user-error)
+        (should (eq (agent-shell-queue-item-status item) status))
+        (should (equal (agent-shell-queue-item-args item) "original"))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; agent-shell-queue-set-background-task
 
@@ -3903,6 +3914,65 @@ Applies to all capture paths, not just insert-after."
         (should (eq (agent-shell-queue-item-status item) 'aborted))
         (should-not agent-shell-queue--interjection-state)
         (should-not (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue))))))
+
+(ert-deftest agent-shell-queue/interjection-abort-interrupts-sent-turn ()
+  (agent-shell-queue-test/isolate-no-sub
+    (with-temp-buffer
+      (let ((item (agent-shell-queue-test/make-item "q01" "test" 'interjecting))
+            interrupted)
+        (setf (agent-shell-queue-store-items agent-shell-queue--store)
+              (list (list (buffer-name) item))
+              (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) t)
+        (setq agent-shell-queue--interjection-state
+              (list :id "q01" :buffer (buffer-name) :sent t))
+        (cl-letf (((symbol-function 'agent-shell-interrupt)
+                   (lambda (&optional force) (setq interrupted force)))
+                  ((symbol-function 'agent-shell-queue--insert-resume-task) #'ignore)
+                  ((symbol-function 'agent-shell-queue--append-done-log) #'ignore))
+          (agent-shell-queue-interjection-abort "q01"))
+        (should interrupted)
+        (should (eq (agent-shell-queue-item-status item) 'aborted))
+        (should-not (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue))))))
+
+(ert-deftest agent-shell-queue/interjection-close-rejects-stale-capture ()
+  (agent-shell-queue-test/isolate-no-sub
+    (let ((capture (generate-new-buffer " *asq-stale-capture*"))
+          (shell (generate-new-buffer " *asq-stale-shell*"))
+          (item (agent-shell-queue-test/make-item "q01" "test" 'aborted)))
+      (unwind-protect
+          (with-current-buffer capture
+            (setq-local agent-shell-queue-interjection--item item
+                        agent-shell-queue-interjection--shell shell)
+            (cl-letf (((symbol-function 'annotated-completing-read)
+                       (lambda (&rest _) (error "stale capture prompted"))))
+              (should-error (agent-shell-queue-interjection-close) :type 'user-error))
+            (should-not (buffer-live-p capture))
+            (should (eq (agent-shell-queue-item-status item) 'aborted)))
+        (when (buffer-live-p capture) (kill-buffer capture))
+        (kill-buffer shell)))))
+
+(ert-deftest agent-shell-queue/interjection-close-rechecks-after-prompt ()
+  (agent-shell-queue-test/isolate-no-sub
+    (let ((capture (generate-new-buffer " *asq-stale-capture*"))
+          (shell (generate-new-buffer " *asq-stale-shell*"))
+          (item (agent-shell-queue-test/make-item "q01" "test" 'interjecting)))
+      (unwind-protect
+          (with-current-buffer capture
+            (setq-local agent-shell-queue-interjection--item item
+                        agent-shell-queue-interjection--shell shell)
+            (setq agent-shell-queue--interjection-state '(:id "q01"))
+            (cl-letf (((symbol-function 'annotated-completing-read)
+                       (lambda (&rest _)
+                         (setf (agent-shell-queue-item-status item) 'aborted)
+                         (setq agent-shell-queue--interjection-state nil)
+                         "mark done and continue"))
+                      ((symbol-function 'agent-shell-queue--session-unpause-name)
+                       (lambda (&rest _) (error "stale capture unpaused queue"))))
+              (should-error (agent-shell-queue-interjection-close) :type 'user-error))
+            (should-not (buffer-live-p capture))
+            (should (eq (agent-shell-queue-item-status item) 'aborted)))
+        (when (buffer-live-p capture) (kill-buffer capture))
+        (kill-buffer shell)))))
 
 (ert-deftest agent-shell-queue/interjection-recovery-restores-resume-task ()
   (agent-shell-queue-test/isolate-no-sub

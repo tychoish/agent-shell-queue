@@ -87,6 +87,19 @@
                        "aborted"))
         (should (equal aborted '("known" t)))))))
 
+(ert-deftest asq-mcp-cancel-delegates-interjection-test ()
+  (let ((item (agent-shell-queue-item--make :id "known" :status 'interjecting))
+        aborted)
+    (asq-mcp-test--with-stubs item
+      (cl-letf (((symbol-function 'agent-shell-queue-interjection-abort)
+                 (lambda (id &optional _no-interrupt) (setq aborted id)))
+                ((symbol-function 'agent-shell-queue-remove)
+                 (lambda (&rest _) (error "live item removed"))))
+        (should (equal (plist-get (asq-mcp-test--call 'asq_cancel '(:id "known"))
+                                  :action)
+                       "aborted"))
+        (should (equal aborted "known"))))))
+
 (ert-deftest asq-mcp-finish-does-not-change-rejected-item-test ()
   (dolist (status '(running done))
     (let ((item (agent-shell-queue-item--make :id "known" :status status

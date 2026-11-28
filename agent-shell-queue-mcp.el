@@ -45,7 +45,7 @@
 (declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
 (declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
-(declare-function agent-shell-queue-interjection-abort "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-interjection-abort "agent-shell-queue-core" (id &optional no-interrupt))
 (declare-function agent-shell-queue-interjection-begin "agent-shell-queue-core" (&optional id force))
 (declare-function agent-shell-queue-interjection-submit "agent-shell-queue-core" (id text))
 (declare-function agent-shell-queue-mark-done "agent-shell-queue-core" (id &optional response))
@@ -231,12 +231,16 @@ Return an error plist when ID is unknown, or when BODY signals an error."
       (let* ((buf-name (car pair))
              (item (cdr pair))
              (status (agent-shell-queue-item-status item)))
-        (if (eq status 'running)
-            (progn
-              (agent-shell-queue-abort id t)
-              (list :status "ok" :id id :action "aborted" :buffer buf-name))
-          (agent-shell-queue-remove id)
-          (list :status "ok" :id id :action "removed" :buffer buf-name))))))
+        (pcase status
+          ('running
+           (agent-shell-queue-abort id t)
+           (list :status "ok" :id id :action "aborted" :buffer buf-name))
+          ('interjecting
+           (agent-shell-queue-interjection-abort id)
+           (list :status "ok" :id id :action "aborted" :buffer buf-name))
+          (_
+           (agent-shell-queue-remove id)
+           (list :status "ok" :id id :action "removed" :buffer buf-name)))))))
 
 ;; 7. asq_defer
 (mcpkit-register-tool 'asq_defer 'asq
@@ -285,8 +289,6 @@ Return an error plist when ID is unknown, or when BODY signals an error."
   (agent-shell-queue-mcp--ensure-queue)
   (let ((id (plist-get args :id)))
     (agent-shell-queue-mcp--with-item id pair
-      (when (eq (agent-shell-queue-item-status (cdr pair)) 'running)
-        (user-error "Item %s is running (cancel it first)" id))
       (agent-shell-queue-edit id (plist-get args :prompt))
       (list :status "ok" :id id))))
 
