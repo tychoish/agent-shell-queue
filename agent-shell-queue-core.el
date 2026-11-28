@@ -216,6 +216,8 @@ Set to t when user answers \\='a\\=' (all) at a removal prompt.")
 Records where in the shell buffer each dispatched LLM prompt begins.
 Used to capture the response text on turn-complete and store it in
 the item's response field.")
+(defvar agent-shell-queue--interjection-state nil
+  "Plist describing the active interjection and its pending submission.")
 (defvar agent-shell-queue-save-function nil
   "When non-nil, called instead of the default file-based save logic.
 The function is called with no arguments and must persist the current
@@ -1048,7 +1050,13 @@ Set to nil to disable automatic recovery on interrupt."
         (map-put! agent-shell--state :active-requests
                   (seq-remove (lambda (r) (equal r request))
                               (map-elt agent-shell--state :active-requests)))
-        (shell-maker-finish-output :config shell-maker--config :success nil)))))
+        (shell-maker-finish-output :config shell-maker--config :success nil)
+        (when (and (equal (buffer-name shell-buffer)
+                          (plist-get agent-shell-queue--interjection-state :buffer))
+                   (plist-get agent-shell-queue--interjection-state :waiting))
+          (agent-shell-queue-interjection-abort
+           (plist-get agent-shell-queue--interjection-state :id))
+          (message "agent-shell-queue: interjection aborted after interrupt timeout"))))))
 
 (defun agent-shell-queue--on-interrupt (&optional force)
   "Flag session and bucket as halted-on-abort on interrupt.
@@ -1263,6 +1271,7 @@ This ensures the queue package is fully initialized before loading."
   (unless agent-shell-queue--loaded
     (agent-shell-queue--load)
     (setq agent-shell-queue--loaded t)
+    (agent-shell-queue--recover-interjections)
     (let ((count (length (seq-mapcat #'cdr (agent-shell-queue-store-items agent-shell-queue--store)))))
       (when (> count 0)
         (message "agent-shell-queue: loaded %d item%s from disk"
@@ -1614,6 +1623,141 @@ When FORCE is non-nil, do not ask for confirmation."
           (agent-shell-queue-item-outcome item) 'canceled)
     (agent-shell-queue--insert-resume-task buf-name item)
     (agent-shell-queue--pause-and-save buf-name)))
+
+(defvar agent-shell-queue-interjection-continuation-suffix
+  "\n\nAfter addressing the above, please resume previous task."
+  "Text appended to an interjection before sending, or nil for no suffix.")
+
+(defun agent-shell-queue-interjection-begin (&optional id force)
+  "Interrupt item ID and enter interjection state.
+When ID is nil, select the first running item.  FORCE skips confirmation.
+Return the (buffer name . item) pair."
+  (agent-shell-queue--ensure-loaded)
+  (when (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue)
+    (user-error "An interjection is already in progress"))
+  (let* ((pair (if id
+                   (agent-shell-queue--item-by-id id)
+                 (catch 'found
+                   (dolist (bucket (agent-shell-queue-store-items agent-shell-queue--store))
+                     (dolist (item (cdr bucket))
+                       (when (eq (agent-shell-queue-item-status item) 'running)
+                         (throw 'found (cons (car bucket) item))))))))
+         (item (or (cdr pair) (user-error "No running item to interject")))
+         (buf (or (get-buffer (car pair)) (user-error "Interjection buffer is gone"))))
+    (unless (eq (agent-shell-queue-item-status item) 'running)
+      (user-error "Item %s is not running" (agent-shell-queue-item-id item)))
+    (with-current-buffer buf
+      (unless (or force (agent-shell-interrupt-confirmed-p))
+        (user-error "Interjection canceled")))
+    (setf (agent-shell-queue-item-status item) 'interjecting
+          (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) t)
+    (setq agent-shell-queue--interjection-state
+          (list :id (agent-shell-queue-item-id item) :buffer (car pair) :waiting t))
+    (condition-case err
+        (with-current-buffer buf (agent-shell-interrupt t))
+      (error
+       (setf (agent-shell-queue-item-status item) 'running
+             (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) nil)
+       (setq agent-shell-queue--interjection-state nil)
+       (agent-shell-queue--save)
+       (signal (car err) (cdr err))))
+    (agent-shell-queue--save)
+    (agent-shell-queue--refresh-buffer)
+    pair))
+
+(defun agent-shell-queue-interjection-submit (id text)
+  "Send interjection TEXT for item ID and track its response."
+  (unless (and (stringp text) (not (string-empty-p (string-trim text))))
+    (user-error "Interjection prompt is empty"))
+  (let* ((pair (or (agent-shell-queue--item-by-id id)
+                   (user-error "No item found with id %s" id)))
+         (item (cdr pair))
+         (buf (or (get-buffer (car pair)) (user-error "Interjection buffer is gone")))
+         (text (string-trim text)))
+    (unless (and (eq (agent-shell-queue-item-status item) 'interjecting)
+                 (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue)
+                 (equal id (plist-get agent-shell-queue--interjection-state :id))
+                 (not (plist-get agent-shell-queue--interjection-state :sent)))
+      (user-error "Item %s has no pending interjection" id))
+    (setf (plist-get agent-shell-queue--interjection-state :text)
+          (concat text agent-shell-queue-interjection-continuation-suffix))
+    (setf (agent-shell-queue-item-interjection-prompt item) text)
+    (unless (plist-get agent-shell-queue--interjection-state :waiting)
+      (agent-shell-queue--interjection-send-ready id buf))
+    (agent-shell-queue--save)
+    (if (plist-get agent-shell-queue--interjection-state :sent) 'sent 'queued)))
+
+(defun agent-shell-queue--interjection-send-ready (id buf)
+  "Send queued interjection ID to ready shell BUF."
+  (let ((text (plist-get agent-shell-queue--interjection-state :text)))
+    (unless (and text (equal id (plist-get agent-shell-queue--interjection-state :id)))
+      (user-error "No queued interjection for item %s" id))
+    (agent-shell-insert :text text :submit t :no-focus t :shell-buffer buf)
+    (setf (plist-get agent-shell-queue--interjection-state :sent) t)
+    (setq agent-shell-queue--response-start-positions
+          (seq-remove (lambda (entry) (equal (car entry) id))
+                      agent-shell-queue--response-start-positions))
+    (push (cons id (with-current-buffer buf (point-max)))
+          agent-shell-queue--response-start-positions)))
+
+(defun agent-shell-queue--interjection-send-deferred (id buf)
+  "Send queued interjection ID to BUF, aborting on failure."
+  (when (equal id (plist-get agent-shell-queue--interjection-state :id))
+    (condition-case err
+        (agent-shell-queue--interjection-send-ready id buf)
+      (error
+       (agent-shell-queue-interjection-abort id)
+       (message "agent-shell-queue: interjection failed: %s" (error-message-string err))))))
+
+(defun agent-shell-queue--interjection-ready (buf)
+  "Handle completion of the interrupted turn in BUF."
+  (when (and (buffer-live-p buf)
+             (equal (buffer-name buf) (plist-get agent-shell-queue--interjection-state :buffer))
+             (plist-get agent-shell-queue--interjection-state :waiting))
+    (setf (plist-get agent-shell-queue--interjection-state :waiting) nil)
+    (when (plist-get agent-shell-queue--interjection-state :text)
+      (run-with-timer 0 nil #'agent-shell-queue--interjection-send-deferred
+                      (plist-get agent-shell-queue--interjection-state :id) buf))
+    t))
+
+(defun agent-shell-queue-interjection-abort (id)
+  "Abort the pending interjection for ID and queue a blocked resume task."
+  (let* ((pair (or (agent-shell-queue--item-by-id id)
+                   (user-error "No item found with id %s" id)))
+         (item (cdr pair))
+         (buf-name (car pair)))
+    (unless (and (eq (agent-shell-queue-item-status item) 'interjecting)
+                 (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue))
+      (user-error "Item %s has no pending interjection" id))
+    (setf (agent-shell-queue-item-status item) 'aborted
+          (agent-shell-queue-item-completed item) (float-time)
+          (agent-shell-queue-item-outcome item) 'interrupted
+          (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) nil)
+    (setq agent-shell-queue--interjection-state nil
+          agent-shell-queue--response-start-positions
+          (seq-remove (lambda (entry) (equal (car entry) id))
+                      agent-shell-queue--response-start-positions))
+    (agent-shell-queue--append-done-log buf-name item)
+    (agent-shell-queue--insert-resume-task buf-name item)
+    (agent-shell-queue--pause-and-save buf-name)))
+
+(defun agent-shell-queue--recover-interjections ()
+  "Abort interrupted interjections restored without their transient state."
+  (let (recovered)
+    (dolist (bucket (copy-sequence (agent-shell-queue-store-items agent-shell-queue--store)))
+      (dolist (item (copy-sequence (cdr bucket)))
+        (when (eq (agent-shell-queue-item-status item) 'interjecting)
+          (setf (agent-shell-queue-item-status item) 'aborted
+                (agent-shell-queue-item-completed item) (float-time)
+                (agent-shell-queue-item-outcome item) 'interrupted)
+          (agent-shell-queue--insert-resume-task (car bucket) item)
+          (cl-pushnew (car bucket) (agent-shell-queue-queue-session-paused agent-shell-queue--queue)
+                      :test #'equal)
+          (setq recovered t))))
+    (when recovered
+      (setq agent-shell-queue--interjection-state nil)
+      (setf (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) nil)
+      (agent-shell-queue--save))))
 
 (defun agent-shell-queue--alert (message &rest args)
   "Send an alert notification with MESSAGE and ARGS using `alert`.
@@ -1988,7 +2132,10 @@ Returns the list of items marked done."
                 (agent-shell-queue--mark-item-done buf-name item 'success)
                 (push item marked-items)
                 (setq marked t))
-               ((eq (agent-shell-queue-item-status item) 'interjecting)
+               ((and (eq (agent-shell-queue-item-status item) 'interjecting)
+                     (plist-get agent-shell-queue--interjection-state :sent)
+                     (equal (agent-shell-queue-item-id item)
+                            (plist-get agent-shell-queue--interjection-state :id)))
                 (agent-shell-queue--capture-response
                  (agent-shell-queue-item-id item) buf-name)
                 (let ((result (agent-shell-queue-item-response item)))
@@ -1998,6 +2145,7 @@ Returns the list of items marked done."
                              (agent-shell-queue-item-id item))))
                 (agent-shell-queue--mark-item-done buf-name item 'success)
                 (setf (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) nil)
+                (setq agent-shell-queue--interjection-state nil)
                 ;; Clear the session pause so the next item dispatches normally.
                 (agent-shell-queue--session-unpause-name buf-name)
                 (push item marked-items)
@@ -2272,7 +2420,9 @@ is missing (or the timer is stale)."
 (defun agent-shell-queue--on-turn-complete (buf buf-name _event)
   "Handle a turn-complete event for BUF (named BUF-NAME)."
   (run-with-idle-timer 1 nil #'agent-shell-queue--heal-chat-labels buf)
-  (let* ((marked-items (agent-shell-queue--mark-running-done buf-name))
+  (if (agent-shell-queue--interjection-ready buf)
+      nil
+    (let* ((marked-items (agent-shell-queue--mark-running-done buf-name))
          (last-item (car (last marked-items)))
          (response-text (and last-item (agent-shell-queue-item-response last-item)))
          (dir-bucket (and last-item (agent-shell-queue-item-directory last-item)
@@ -2292,7 +2442,7 @@ is missing (or the timer is stale)."
            (lambda ()
              (when (buffer-live-p buf)
                (agent-shell-queue--send-next-for-buffer buf))))
-        (agent-shell-queue--send-next-for-buffer buf)))))
+        (agent-shell-queue--send-next-for-buffer buf))))))
 (defun agent-shell-queue--on-clean-up (buf-name _event)
   "Handle a clean-up event for BUF-NAME (shell buffer killed).
 Running item → aborted with auto-resume task; active items → blocked.runner."
@@ -2300,6 +2450,10 @@ Running item → aborted with auto-resume task; active items → blocked.runner.
   (let ((items (cdr (assoc buf-name (agent-shell-queue-store-items agent-shell-queue--store)))))
     (seq-do (lambda (item)
               (pcase (agent-shell-queue-item-status item)
+                ('interjecting
+                 (when (equal (agent-shell-queue-item-id item)
+                              (plist-get agent-shell-queue--interjection-state :id))
+                   (agent-shell-queue-interjection-abort (agent-shell-queue-item-id item))))
                 ('running
                  (setf (agent-shell-queue-item-completed item) (float-time))
                  (setf (agent-shell-queue-item-status item) 'aborted)

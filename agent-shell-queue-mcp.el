@@ -45,6 +45,9 @@
 (declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
 (declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-interjection-abort "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-interjection-begin "agent-shell-queue-core" (&optional id force))
+(declare-function agent-shell-queue-interjection-submit "agent-shell-queue-core" (id text))
 (declare-function agent-shell-queue-mark-done "agent-shell-queue-core" (id &optional response))
 (declare-function agent-shell-queue-move-down "agent-shell-queue-core" (id))
 (declare-function agent-shell-queue-move-up "agent-shell-queue-core" (id))
@@ -189,43 +192,30 @@ Return an error plist when ID is unknown, or when BODY signals an error."
 
 ;; 5. asq_interject
 (mcpkit-register-tool 'asq_interject 'asq
-  :description "Interrupt the currently running queue task or specified item and inject an interjection prompt."
+  :description "Interrupt a running item and queue an interjection. Delivery may occur after this response; inspect delivery and item status."
   :input-schema '(:type "object"
                   :properties (:prompt (:type "string" :description "Interjection guidance or instruction")
                                :id (:type "string" :description "Optional running item ID (defaults to currently running item)"))
                   :required ["prompt"])
   (agent-shell-queue-mcp--ensure-queue)
   (let* ((prompt (plist-get args :prompt))
-         (id (plist-get args :id))
-         (running-pair (if (and id (not (string-empty-p id)))
-                           (agent-shell-queue-get-item-by-id id)
-                         (let ((found nil))
-                           (catch 'done
-                             (seq-do (lambda (bucket)
-                                       (seq-do (lambda (item)
-                                                 (when (memq (agent-shell-queue-item-status item) '(running interjecting))
-                                                   (setq found (cons (car bucket) item))
-                                                   (throw 'done nil)))
-                                               (cdr bucket)))
-                                     (agent-shell-queue-store-items agent-shell-queue--store)))
-                           found))))
-    (if (not running-pair)
-        (list :status "error" :error "No running queue item to interject")
-      (let* ((buf-name (car running-pair))
-             (item (cdr running-pair)))
-        (setf (agent-shell-queue-item-interjection-prompt item) prompt)
-        (when-let* ((buf (get-buffer buf-name)))
-          (with-current-buffer buf
-            (when (fboundp 'agent-shell-interrupt)
-              (ignore-errors (agent-shell-interrupt)))
-            (when (fboundp 'comint-send-input)
-              (insert prompt)
-              (comint-send-input))))
-        (agent-shell-queue--save)
-        (list :status "ok"
-              :id (agent-shell-queue-item-id item)
-              :buffer buf-name
-              :interjected_prompt prompt)))))
+         (id (plist-get args :id)))
+    (condition-case err
+        (progn
+          (unless (and (stringp prompt) (not (string-empty-p (string-trim prompt))))
+            (user-error "Interjection prompt is empty"))
+          (let* ((pair (agent-shell-queue-interjection-begin
+                        (and id (not (string-empty-p id)) id) t))
+                 (item-id (agent-shell-queue-item-id (cdr pair)))
+                 (delivery
+                  (condition-case send-error
+                      (agent-shell-queue-interjection-submit item-id prompt)
+                    (error
+                     (agent-shell-queue-interjection-abort item-id)
+                     (signal (car send-error) (cdr send-error))))))
+            (list :status "ok" :id item-id :buffer (car pair)
+                  :delivery (symbol-name delivery) :interjected_prompt prompt)))
+      (error (list :status "error" :error (error-message-string err))))))
 
 ;; 6. asq_cancel
 (mcpkit-register-tool 'asq_cancel 'asq

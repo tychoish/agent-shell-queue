@@ -3284,11 +3284,6 @@ of that buffer instead of being sent via `agent-shell-insert'."
             (funcall orig-fn prompt-for-file))))))))
 
 
-(defvar agent-shell-queue-interjection-continuation-suffix
-  "\n\nAfter addressing the above, please resume previous task."
-  "Text appended to the interjection prompt before sending.
-Set to nil to send the user's text verbatim without a continuation instruction.")
-
 (defvar-local agent-shell-queue-interjection--item nil
   "The queue item being interject-edited in this capture buffer.")
 
@@ -3342,23 +3337,8 @@ Strips the read-only header by looking for the separator line."
          (shell-buf agent-shell-queue-interjection--shell)
          (buf-name (buffer-name shell-buf))
          (raw (buffer-substring-no-properties (point-min) (point-max)))
-         (user-text (string-trim (agent-shell-queue--interjection-readable-prompt raw)))
-         (full-text (if (and agent-shell-queue-interjection-continuation-suffix
-                             (not (string-empty-p user-text)))
-                        (concat user-text agent-shell-queue-interjection-continuation-suffix)
-                      user-text)))
-    (when (string-empty-p user-text)
-      (user-error "Interjection prompt is empty — type a message or use C-c C-k to close"))
-    (setf (agent-shell-queue-item-interjection-prompt item) user-text)
-    ;; Remove any stale response-start entry from the original dispatch, then
-    ;; track the new start position so --capture-response finds the right text.
-    (setq agent-shell-queue--response-start-positions
-          (seq-remove (lambda (it) (equal (car it) (agent-shell-queue-item-id item)))
-                      agent-shell-queue--response-start-positions))
-    (agent-shell-insert :text full-text :submit t :no-focus t :shell-buffer shell-buf)
-    (push (cons (agent-shell-queue-item-id item)
-                (with-current-buffer shell-buf (point-max)))
-          agent-shell-queue--response-start-positions)
+         (user-text (string-trim (agent-shell-queue--interjection-readable-prompt raw))))
+    (agent-shell-queue-interjection-submit (agent-shell-queue-item-id item) user-text)
     (kill-buffer (current-buffer))
     (message "agent-shell-queue: interjection sent to %s — waiting for response…" buf-name)))
 
@@ -3368,6 +3348,7 @@ Strips the read-only header by looking for the separator line."
   (setf (agent-shell-queue-item-completed item) (float-time))
   (setf (agent-shell-queue-item-outcome item) 'interrupted)
   (setf (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) nil)
+  (setq agent-shell-queue--interjection-state nil)
   ;; Remove any stale response-start position.
   (setq agent-shell-queue--response-start-positions
         (seq-remove (lambda (it) (equal (car it) (agent-shell-queue-item-id item)))
@@ -3398,13 +3379,10 @@ Strips the read-only header by looking for the separator line."
            :require-match t)))
     (pcase choice
       ("resume previous work"
-       (setf (agent-shell-queue-item-interjection-prompt item) "")
-       (agent-shell-insert
-        :text "Please resume your previous task where you left off."
-        :submit t :no-focus t :shell-buffer shell-buf)
-       (push (cons (agent-shell-queue-item-id item)
-                   (with-current-buffer shell-buf (point-max)))
-             agent-shell-queue--response-start-positions)
+       (let ((agent-shell-queue-interjection-continuation-suffix nil))
+         (agent-shell-queue-interjection-submit
+          (agent-shell-queue-item-id item)
+          "Please resume your previous task where you left off."))
        (kill-buffer (current-buffer))
        (message "agent-shell-queue: asking agent to resume previous work in %s…" buf-name))
       ("mark done and continue"
@@ -3453,26 +3431,12 @@ interjection buffer is already pending."
 (defun agent-shell-queue-interject ()
   "Interrupt the currently running queue task and open an interjection buffer."
   (interactive)
-  (agent-shell-queue--ensure-loaded)
-  (let* ((running-item
-          (seq-find (lambda (item)
-                      (memq (agent-shell-queue-item-status item) '(running interjecting)))
-                    (seq-mapcat #'cdr (agent-shell-queue-store-items agent-shell-queue--store))))
-         (buf-name (when running-item
-                     (car (agent-shell-queue--item-by-id
-                           (agent-shell-queue-item-id running-item))))))
-    (unless running-item
-      (user-error "No running item to interject"))
-    (when (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue)
-      (user-error "An interjection is already in progress"))
-    (setf (agent-shell-queue-item-status running-item) 'interjecting)
-    (setf (agent-shell-queue-queue-interjection-pending agent-shell-queue--queue) t)
-    (when-let* ((buf (get-buffer buf-name)))
-      (with-current-buffer buf
-        (agent-shell-interrupt)))
-    (agent-shell-queue--save)
-    (agent-shell-queue--refresh-buffer)
-    (agent-shell-queue--open-interjection-buffer running-item buf-name)))
+  (let ((pair (agent-shell-queue-interjection-begin)))
+    (condition-case err
+        (agent-shell-queue--open-interjection-buffer (cdr pair) (car pair))
+      (error
+       (agent-shell-queue-interjection-abort (agent-shell-queue-item-id (cdr pair)))
+       (signal (car err) (cdr err))))))
 
 ;;; Input Routing and Queue-Only Mode
 
