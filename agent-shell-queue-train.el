@@ -385,8 +385,13 @@ Enforces at most one final result per attempt; conflicting finals block."
   (and (integerp pid)
        (> pid 0)
        (or (= pid (emacs-pid))
-           (and (file-exists-p (format "/proc/%d" pid)) t)
-           (= 0 (call-process "kill" nil nil nil "-0" (number-to-string pid))))))
+           (and (fboundp 'process-attributes)
+                (not (null (process-attributes pid))))
+           (and (file-directory-p "/proc")
+                (file-exists-p (format "/proc/%d" pid)))
+           (and (not (file-directory-p "/proc"))
+                (fboundp 'signal-process)
+                (eq 0 (ignore-errors (signal-process pid 0)))))))
 
 (defun agent-shell-queue-train-acquire-lock (&optional state-dir)
   "Acquire exclusive coordinator owner lock in STATE-DIR.

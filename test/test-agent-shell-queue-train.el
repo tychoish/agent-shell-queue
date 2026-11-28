@@ -140,6 +140,17 @@
      (should (eq (plist-get conf-fin :outcome) 'conflict))
      (should (eq (plist-get (car (plist-get tr3 :tasks)) :state) 'blocked)))))
 
+(ert-deftest test-asq-train-pid-alive-no-external-kill ()
+  "PID liveness checks must not depend on an external `kill' binary."
+  (cl-letf (((symbol-function 'call-process)
+             (lambda (&rest _args)
+               (error "Unexpected external call-process in pid-alive check"))))
+    (should (agent-shell-queue-train--pid-alive-p (emacs-pid)))
+    (should (agent-shell-queue-train--pid-alive-p 1))
+    (should-not (agent-shell-queue-train--pid-alive-p 99999999))
+    (should-not (agent-shell-queue-train--pid-alive-p 0))
+    (should-not (agent-shell-queue-train--pid-alive-p -1))))
+
 (ert-deftest test-asq-train-persistence-backup-and-owner-lock ()
   (test-asq-train--with-clean-env
    ;; Acquire lock works for current PID
