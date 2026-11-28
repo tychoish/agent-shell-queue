@@ -739,7 +739,15 @@ to `agent-shell-queue-capture-transcript-max-bytes' and marked `:verified nil'."
     (let* ((bounded-payload
             (if (and (eq chan 'transcript-extraction) (stringp payload)
                      (> (string-bytes payload) agent-shell-queue-capture-transcript-max-bytes))
-                (substring payload 0 agent-shell-queue-capture-transcript-max-bytes)
+                (let ((lower 0)
+                      (upper (length payload))
+                      (limit (max 0 agent-shell-queue-capture-transcript-max-bytes)))
+                  (while (< lower upper)
+                    (let ((middle (/ (+ lower upper 1) 2)))
+                      (if (<= (string-bytes (substring payload 0 middle)) limit)
+                          (setq lower middle)
+                        (setq upper (1- middle)))))
+                  (substring payload 0 lower))
               payload))
            (digest (agent-shell-queue-train--digest
                     (list :channel chan :payload bounded-payload)))

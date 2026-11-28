@@ -121,6 +121,23 @@
     (should (equal (file-name-base (symbol-file function 'defun))
                    "agent-shell-queue-train"))))
 
+(ert-deftest test-asq-evidence-transcript-byte-limit ()
+  (test-asq-disp--with-clean-env
+   (let ((agent-shell-queue-capture-transcript-max-bytes 3))
+     (dolist (example '(("éé" . "é") ("éabcd" . "éa")
+                        ("abcd" . "abc") ("éa" . "éa")))
+       (let ((payload (car example)))
+       (let ((captured (plist-get (agent-shell-queue-capture-output
+                                   "attempt" 'transcript-extraction payload)
+                                  :payload)))
+         (should (<= (string-bytes captured) 3))
+         (should (equal captured (cdr example))))))
+     (let ((agent-shell-queue-capture-transcript-max-bytes 0))
+       (should (equal (plist-get (agent-shell-queue-capture-output
+                                  "attempt" 'transcript-extraction "é")
+                                 :payload)
+                      ""))))))
+
 (ert-deftest test-asq-results-persist-accepted-and-conflicting-finals ()
   (test-asq-disp--with-clean-env
    (agent-shell-queue-train-create
