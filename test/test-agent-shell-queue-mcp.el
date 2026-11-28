@@ -5,6 +5,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'map)
+(require 'agent-shell-queue-core)
 (require 'agent-shell-queue-mcp)
 
 (defun asq-mcp-test--call (tool args)
