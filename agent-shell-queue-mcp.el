@@ -28,7 +28,34 @@
 (require 'seq)
 (require 'mcpkit)
 
+(declare-function agent-shell-queue--save "agent-shell-queue-core" ())
+(declare-function agent-shell-queue-item-args "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-background "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-id "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-interjection-prompt "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-interjection-result "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-kind "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-reenqueued-as "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-reenqueued-from "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-response "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-status "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-store-items "agent-shell-queue-core" (store))
 (declare-function agent-shell-queue-abort "agent-shell-queue-core" (id &optional force))
+(declare-function agent-shell-queue-add "agent-shell-queue-core" (prompt buf &optional background delay-before delay-after))
+(declare-function agent-shell-queue-defer "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-edit "agent-shell-queue-core" (id new-prompt))
+(declare-function agent-shell-queue-get-item-by-id "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-mark-done "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-move-down "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-move-up "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-pause "agent-shell-queue-core" ())
+(declare-function agent-shell-queue-reenqueue "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-remove "agent-shell-queue-core" (id))
+(declare-function agent-shell-queue-resume "agent-shell-queue-core" ())
+(declare-function agent-shell-queue-session-pause "agent-shell-queue-core" (&optional buf))
+(declare-function agent-shell-queue-session-resume "agent-shell-queue-core" (&optional buf))
+(declare-function agent-shell-queue-set-background-task "agent-shell-queue-core" (id flag))
+(declare-function agent-shell-queue-unblock "agent-shell-queue-core" (id))
 
 (defgroup agent-shell-queue-mcp nil
   "Agent Shell Queue (asq) MCP service integration."
@@ -293,7 +320,7 @@ Return an error plist when ID is unknown, or when BODY signals an error."
                   :required ["id"])
   (agent-shell-queue-mcp--ensure-queue)
   (let ((id (plist-get args :id)))
-    (agent-shell-queue-mcp--with-item id _pair
+    (agent-shell-queue-mcp--with-item id pair
       (agent-shell-queue-unblock id)
       (list :status "ok" :id id))))
 
@@ -308,7 +335,7 @@ Return an error plist when ID is unknown, or when BODY signals an error."
   (agent-shell-queue-mcp--ensure-queue)
   (let ((id (plist-get args :id))
         (direction (plist-get args :direction)))
-    (agent-shell-queue-mcp--with-item id _pair
+    (agent-shell-queue-mcp--with-item id pair
       (pcase direction
         ("up" (agent-shell-queue-move-up id))
         ("down" (agent-shell-queue-move-down id))
@@ -325,7 +352,7 @@ Return an error plist when ID is unknown, or when BODY signals an error."
   (agent-shell-queue-mcp--ensure-queue)
   (let ((id (plist-get args :id))
         (flag (eq (plist-get args :background) t)))
-    (agent-shell-queue-mcp--with-item id _pair
+    (agent-shell-queue-mcp--with-item id pair
       (agent-shell-queue-set-background-task id flag)
       (list :status "ok" :id id :background (if flag t :json-false)))))
 
