@@ -716,5 +716,104 @@ Preserves `:pending-effects', `:reviews', and recent deduplication tombstones."
       (plist-put (copy-sequence train)
                  :consumed-events (seq-take consumed max-consumed)))))
 
+;;; Evidence Channel Capture Adapter
+
+(defcustom agent-shell-queue-capture-transcript-max-bytes 16384
+  "Maximum byte length retained for unverified transcript fallback segments."
+  :type 'integer
+  :group 'agent-shell-queue)
+
+(defvar agent-shell-queue-train--attempt-evidence (make-hash-table :test #'equal)
+  "Map of attempt-id to list of preserved evidence records.")
+
+(cl-defun agent-shell-queue-capture-output (attempt-id channel payload
+                                                       &key offset sequence-id now)
+  "Record output evidence for ATTEMPT-ID from CHANNEL.
+Preserves stronger channels without overwriting them.  CHANNEL is one of
+`agent-shell-queue-train-evidence-channels'.  Transcript fallback is bounded
+to `agent-shell-queue-capture-transcript-max-bytes' and marked `:verified nil'."
+  (let* ((chan (agent-shell-queue-train--sym channel))
+         (rank (agent-shell-queue-train-evidence-rank chan)))
+    (unless rank
+      (user-error "Unknown evidence channel: %S" channel))
+    (let* ((bounded-payload
+            (if (and (eq chan 'transcript-extraction) (stringp payload)
+                     (> (string-bytes payload) agent-shell-queue-capture-transcript-max-bytes))
+                (substring payload 0 agent-shell-queue-capture-transcript-max-bytes)
+              payload))
+           (digest (agent-shell-queue-train--digest
+                    (list :channel chan :payload bounded-payload)))
+           (rec (list :attempt-id attempt-id
+                      :channel chan
+                      :rank rank
+                      :verified (eq chan 'validated-artifact)
+                      :digest digest
+                      :offset offset
+                      :sequence-id sequence-id
+                      :recorded-at (or now (float-time))
+                      :payload bounded-payload))
+           (existing (map-elt agent-shell-queue-train--attempt-evidence attempt-id))
+           (updated (cons rec existing)))
+      (setf (map-elt agent-shell-queue-train--attempt-evidence attempt-id) updated)
+      rec)))
+
+(defun agent-shell-queue-best-evidence (attempt-id)
+  "Return the strongest preserved evidence record for ATTEMPT-ID, or nil."
+  (let ((records (map-elt agent-shell-queue-train--attempt-evidence attempt-id))
+        (best nil))
+    (dolist (rec records)
+      (when (or (null best)
+                (agent-shell-queue-train-evidence-stronger-p
+                 (plist-get rec :channel) (plist-get best :channel)))
+        (setq best rec)))
+    best))
+
+;;; Public Result Submission
+
+(cl-defun agent-shell-queue-submit-result (result &key allowed-roots now state-dir)
+  "Submit structured agent RESULT for a claimed attempt.
+Validates schema, execution token, and artifact roots.  Accepted submission
+means recorded (`:recorded t :verified nil'), not domain-verified."
+  (let ((check (agent-shell-queue-train-validate-result result allowed-roots)))
+    (if (not (plist-get check :ok))
+        (agent-shell-queue-train-make-outcome
+         'invalid :errors (plist-get check :errors))
+      (let* ((train-id (plist-get result :train-id))
+             (train (map-elt agent-shell-queue-train--store train-id)))
+        (if (null train)
+            (agent-shell-queue-train-make-outcome
+             'invalid :reason "train-not-found" :train-id train-id)
+          (let* ((ts (or now (float-time)))
+                 (ev (list :schema-version agent-shell-queue-train-schema-version
+                           :event-id (format "res-%s-%s"
+                                             (plist-get result :attempt-id)
+                                             (plist-get result :idempotency-key))
+                           :source "agent-result"
+                           :type 'task-result
+                           :train-id train-id
+                           :generation (plist-get result :generation)
+                           :observed-at ts
+                           :received-at ts
+                           :payload result))
+                 (step (agent-shell-queue-train-step train ev ts))
+                 (outcome (plist-get step :outcome))
+                 (new-train (plist-get step :train)))
+            (when (memq outcome '(accepted conflict))
+              (setf (map-elt agent-shell-queue-train--store train-id) new-train)
+              (when state-dir
+                (agent-shell-queue-train-save-record new-train state-dir)))
+            (when (eq outcome 'accepted)
+              (agent-shell-queue-capture-output
+               (plist-get result :attempt-id) 'structured-submission result :now ts))
+            (agent-shell-queue-train-make-outcome
+             outcome
+             :train-id train-id
+             :task-id (plist-get result :task-id)
+             :attempt-id (plist-get result :attempt-id)
+             :revision (plist-get new-train :revision)
+             :recorded (eq outcome 'accepted)
+             :verified nil
+             :reason (plist-get step :reason))))))))
+
 (provide 'agent-shell-queue-train)
 ;;; agent-shell-queue-train.el ends here

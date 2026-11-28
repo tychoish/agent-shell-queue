@@ -11,7 +11,6 @@
 (require 'ert)
 (require 'test-helper)
 (require 'agent-shell-queue-dispatcher)
-(require 'agent-shell-queue-train-mcp)
 
 (defmacro test-asq-disp--with-clean-env (&rest body)
   "Run BODY with isolated dispatcher, train store, and evidence tables."
@@ -102,6 +101,7 @@
        (should (plist-get sub :recorded))
        (should-not (plist-get sub :verified))
        (should (eq (plist-get best :channel) 'structured-submission))))
+   (require 'agent-shell-queue-train-mcp)
    ;; Agent caller cannot spoof human/github event sources or unauthorized event types
    (let ((spoof-src (agent-shell-queue-train-publish-event-checked
                      '(:schema-version 1 :event-id "s1" :source "human"
@@ -113,6 +113,38 @@
                       'agent)))
      (should (eq (plist-get spoof-src :outcome) 'forbidden))
      (should (eq (plist-get spoof-type :outcome) 'forbidden)))))
+
+(ert-deftest test-asq-results-implemented-in-train-core ()
+  (dolist (function '(agent-shell-queue-capture-output
+                      agent-shell-queue-best-evidence
+                      agent-shell-queue-submit-result))
+    (should (equal (file-name-base (symbol-file function 'defun))
+                   "agent-shell-queue-train"))))
+
+(ert-deftest test-asq-results-persist-accepted-and-conflicting-finals ()
+  (test-asq-disp--with-clean-env
+   (agent-shell-queue-train-create
+    :id "tr-persist" :resource "/tmp/work"
+    :limits '(:max-turns 4 :max-retries 2 :max-duration 3600)
+    :tasks '((:id "t1" :depends-on nil)) :now 1000)
+   (agent-shell-queue-train-activate "tr-persist" :now 1001)
+   (let* ((pass (agent-shell-queue-dispatcher-run-pass :now 1010 :reschedule nil))
+          (effect (car (plist-get pass :effects)))
+          (result (list :train-id "tr-persist" :task-id "t1"
+                        :attempt-id (plist-get effect :attempt-id)
+                        :execution-token (plist-get effect :execution-token)
+                        :generation 1 :outcome 'succeeded :idempotency-key "key-1"
+                        :final t :summary "done"))
+          (accepted (agent-shell-queue-submit-result result :now 1020 :state-dir tmp-dir))
+          (duplicate (agent-shell-queue-submit-result result :now 1021 :state-dir tmp-dir))
+          (conflicting (plist-put (copy-sequence result) :idempotency-key "key-2"))
+          (conflict (agent-shell-queue-submit-result conflicting :now 1022 :state-dir tmp-dir))
+          (loaded (plist-get (agent-shell-queue-train-load-record "tr-persist" tmp-dir) :train))
+          (task (agent-shell-queue-train--find-task (plist-get loaded :tasks) "t1")))
+     (should (eq (plist-get accepted :outcome) 'accepted))
+     (should (eq (plist-get duplicate :outcome) 'duplicate))
+     (should (eq (plist-get conflict :outcome) 'conflict))
+     (should (eq (agent-shell-queue-train--sym (plist-get task :state)) 'blocked)))))
 
 (provide 'test-agent-shell-queue-dispatcher)
 ;;; test-agent-shell-queue-dispatcher.el ends here
