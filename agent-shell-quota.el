@@ -812,7 +812,7 @@ data is unavailable.  Reads strictly from `agent-shell-quota--cache'."
        (string-join parts "/")
        'local-map agent-shell-quota--mode-line-map
        'mouse-face 'mode-line-highlight
-       'help-echo (format "%s quota (%% remaining)\n%s\nmouse-1: Quota report; mouse-3: Quota menu"
+       'help-echo (format "%s quota (%% remaining)\n%s\nQuota report\n[quota menu]"
                           provider (string-join details " | "))))))
 
 (defun agent-shell-quota--mode-line-segment ()
@@ -841,7 +841,7 @@ Reads strictly from `agent-shell-quota--cache' without spawning I/O."
      "quota"
      'local-map agent-shell-quota--mode-line-map
      'mouse-face 'mode-line-highlight
-     'help-echo (format "%s: %s\nmouse-1: Quota report; mouse-3: Quota menu"
+     'help-echo (format "%s: %s\nQuota report\n[quota menu]"
                         (if (eq agent-shell-quota-display 'capacity)
                             "Capacity (% remaining)"
                           "Usage (% used)")

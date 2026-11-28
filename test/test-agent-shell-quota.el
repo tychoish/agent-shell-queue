@@ -210,8 +210,10 @@
            "claude" test-agent-shell-quota--claude-enterprise-json 1000.0))
     (let ((seg (agent-shell-quota--mode-line-segment)))
       (should (equal (substring-no-properties seg) "quota"))
-      (should (string-match-p "Agy:45% Cdx:60% Cld:35%"
-                              (get-text-property 0 'help-echo seg))))))
+      (let ((tip (get-text-property 0 'help-echo seg)))
+        (should (string-match-p "Agy:45% Cdx:60% Cld:35%" tip))
+        (should (string-match-p "Quota report\n\\[quota menu\\]" tip))
+        (should-not (string-match-p "mouse-[123]:" tip))))))
 
 (ert-deftest test-agent-shell-quota/buffer-segment ()
   "Agent-shell buffers render clickable remaining percentages for their provider."
@@ -234,8 +236,11 @@
       (setq major-mode 'agent-shell-mode)
       (setq-local agent-shell--state '((:agent-config . ((:identifier . codex)))))
       (let* ((seg (agent-shell-quota-buffer-segment))
-             (km (get-text-property 0 'local-map seg)))
+             (km (get-text-property 0 'local-map seg))
+             (tip (get-text-property 0 'help-echo seg)))
         (should (equal (substring-no-properties seg) "40%/70%"))
+        (should (string-match-p "Quota report\n\\[quota menu\\]" tip))
+        (should-not (string-match-p "mouse-[123]:" tip))
         (should (eq (lookup-key km [mode-line mouse-1]) 'agent-shell-quota))
         (should (eq (lookup-key km [mode-line mouse-3]) 'agent-shell-quota-dispatch))))
     ;; Claude maps claude-code -> claude and shows single percentage remaining
