@@ -942,6 +942,19 @@ which populates item.response from the shell buffer content."
     (agent-shell-queue-defer "q-1")
     (should (eq 'blocked.skip (agent-shell-queue-item-status (cadar (agent-shell-queue-store-items agent-shell-queue--store)))))))
 
+(ert-deftest agent-shell-queue/list-items-filters-and-preserves-order ()
+  (agent-shell-queue-test/isolate-no-sub
+    (setf (agent-shell-queue-store-items agent-shell-queue--store)
+          (agent-shell-queue-test/populate
+           '("first" ("q1" "one" active nil) ("q2" "two" running nil))
+           '("second" ("q3" "three" running nil))))
+    (should (equal (mapcar (lambda (pair) (agent-shell-queue-item-id (cdr pair)))
+                           (agent-shell-queue-list-items nil 'running))
+                   '("q2" "q3")))
+    (should (equal (mapcar (lambda (pair) (agent-shell-queue-item-id (cdr pair)))
+                           (agent-shell-queue-list-items "first" nil))
+                   '("q1" "q2")))))
+
 (ert-deftest agent-shell-queue/defer-deferred-to-active ()
   (agent-shell-queue-test/isolate-no-sub
     (setf (agent-shell-queue-store-items agent-shell-queue--store)

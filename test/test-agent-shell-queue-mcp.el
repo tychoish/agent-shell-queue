@@ -30,6 +30,17 @@
                   asq_set_background asq_pause asq_resume))
     (should (map-elt (mcpkit-service-tools agent-shell-queue-mcp-service) (format "%s" tool)))))
 
+(ert-deftest asq-mcp-list-delegates-selection-test ()
+  (let (selection)
+    (cl-letf (((symbol-function 'agent-shell-queue-mcp--ensure-queue) #'ignore)
+              ((symbol-function 'agent-shell-queue-list-items)
+               (lambda (buffer status) (setq selection (list buffer status)) nil)))
+      (should (equal (plist-get (asq-mcp-test--call
+                                 'asq_list_items '(:buffer "buf" :status "running"))
+                                :count)
+                     0))
+      (should (equal selection '("buf" running))))))
+
 (ert-deftest asq-mcp-unknown-id-errors-test ()
   (asq-mcp-test--with-stubs nil
     (dolist (tool '(asq_edit asq_unblock asq_move asq_set_background))

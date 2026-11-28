@@ -1318,6 +1318,18 @@ the internal `agent-shell-queue--item-by-id'."
   (agent-shell-queue--ensure-loaded)
   (agent-shell-queue--item-by-id id))
 
+(defun agent-shell-queue-list-items (&optional buffer status)
+  "Return (buffer name . item) pairs, filtered by BUFFER and STATUS.
+Preserve bucket and item order; nil filters match all entries."
+  (agent-shell-queue--ensure-loaded)
+  (let (items)
+    (dolist (bucket (agent-shell-queue-store-items agent-shell-queue--store))
+      (when (or (null buffer) (equal buffer (car bucket)))
+        (dolist (item (cdr bucket))
+          (when (or (null status) (eq status (agent-shell-queue-item-status item)))
+            (push (cons (car bucket) item) items)))))
+    (nreverse items)))
+
 (defun agent-shell-queue-find-item (&optional prompt)
   "Interactively pick a queue item and return its (BUF-NAME . ITEM) pair.
 Uses `annotated-completing-read' with item IDs and prompts as annotations.
