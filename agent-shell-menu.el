@@ -5,7 +5,7 @@
 ;; Keywords: tools, agent-shell
 ;; Version: 0.1.0
 ;; URL: https://github.com/tychoish/agent-shell-queue
-;; Package-Requires: ((emacs "29.1") (transient "0.4") (agent-shell "0.1") (annotated-completing-read "0.1") (which-key "3.6.0"))
+;; Package-Requires: ((emacs "29.1") (transient "0.4") (agent-shell "0.1") (annotated-completing-read "0.1") (cmdr "0.1.0") (which-key "3.6.0"))
 
 ;; This file is not part of GNU Emacs
 
@@ -35,6 +35,7 @@
 (require 'help-mode)
 (require 'which-key)
 (require 'annotated-completing-read)
+(require 'cmdr-cycle)
 (require 'transient)
 (require 'agent-shell)
 (require 'agent-shell-queue)
@@ -170,12 +171,12 @@ and time since last activity — a superset of what
   (when-let* ((shell-buffer (agent-shell-menu--pick-buffer "agent-shell =>")))
     (agent-shell-menu--display-shell shell-buffer)))
 
-(defcustom agent-shell-menu-cycle-avoid-frame-duplicates t
-  "When non-nil, cycling avoids buffers displayed in other windows on frame."
-  :type 'boolean
-  :group 'agent-shell-queue)
+(defvaralias 'agent-shell-menu-cycle-avoid-frame-duplicates
+  'cmdr-cycle-avoid-frame-duplicates
+  "When non-nil, cycling avoids buffers displayed in other windows on frame.")
 
-(defvar agent-shell-menu--cycle-buffers nil
+(defvaralias 'agent-shell-menu--cycle-buffers
+  'cmdr-cycle--buffers
   "Snapshot of shell buffers for consecutive navigation commands.")
 
 (defun agent-shell-menu--older-activity-p (left right)
@@ -187,37 +188,34 @@ and time since last activity — a superset of what
 (defun agent-shell-menu--buffer-displayed-elsewhere-in-frame-p (shell-buffer &optional frame)
   "Return non-nil if SHELL-BUFFER is displayed in another window on FRAME.
 FRAME defaults to the selected frame.  The selected window is excluded."
-  (let* ((target-frame (or frame (selected-frame)))
-         (cur-win (selected-window))
-         (vp-buffer (when (fboundp 'agent-shell-viewport--buffer)
-                      (condition-case nil
-                          (agent-shell-viewport--buffer :shell-buffer shell-buffer
-                                                        :existing-only t)
-                        (error nil)))))
-    (seq-some
-     (lambda (win)
-       (unless (eq win cur-win)
-         (let ((wbuf (window-buffer win)))
-           (or (eq wbuf shell-buffer)
-               (and vp-buffer (eq wbuf vp-buffer))
-               (with-current-buffer wbuf
-                 (and (derived-mode-p 'agent-shell-viewport-view-mode
-                                      'agent-shell-viewport-edit-mode)
-                      (fboundp 'agent-shell-viewport--shell-buffer)
-                      (eq (agent-shell-viewport--shell-buffer) shell-buffer)))))))
-     (window-list target-frame 'no-minibuf))))
+  (let ((vp-buffer (when (fboundp 'agent-shell-viewport--buffer)
+                     (condition-case nil
+                         (agent-shell-viewport--buffer :shell-buffer shell-buffer
+                                                       :existing-only t)
+                       (error nil)))))
+    (cmdr-cycle-buffer-displayed-elsewhere-p
+     shell-buffer
+     (lambda (wbuf)
+       (or (and vp-buffer (eq wbuf vp-buffer))
+           (with-current-buffer wbuf
+             (and (derived-mode-p 'agent-shell-viewport-view-mode
+                                  'agent-shell-viewport-edit-mode)
+                  (fboundp 'agent-shell-viewport--shell-buffer)
+                  (eq (agent-shell-viewport--shell-buffer) shell-buffer)))))
+     frame)))
 
-(defun agent-shell-menu--cycle-candidate-buffers ()
-  "Return candidate buffers for cycling in the current window.
-Filters `agent-shell-menu--cycle-buffers' to live buffers, and when
-`agent-shell-menu-cycle-avoid-frame-duplicates' is non-nil, excludes
-buffers already displayed in another window on the selected frame."
-  (let ((live (seq-filter #'buffer-live-p agent-shell-menu--cycle-buffers)))
-    (if agent-shell-menu-cycle-avoid-frame-duplicates
-        (seq-filter (lambda (buf)
-                      (not (agent-shell-menu--buffer-displayed-elsewhere-in-frame-p buf)))
-                    live)
-      live)))
+(defun agent-shell-menu--register-cycle-group ()
+  "Register the `agent-shell' buffer cycle group with `cmdr-cycle'."
+  (cmdr-register-cycle-group
+   :name 'agent-shell
+   :label "agent-shell"
+   :modes '(agent-shell-mode agent-shell-viewport-view-mode agent-shell-viewport-edit-mode)
+   :buffers #'agent-shell-buffers
+   :sort #'agent-shell-menu--older-activity-p
+   :current #'agent-shell-menu--session-shell-buffer
+   :display #'agent-shell-menu--display-shell
+   :displayed-p #'agent-shell-menu--buffer-displayed-elsewhere-in-frame-p
+   :commands '(agent-shell-menu-next-buffer agent-shell-menu-previous-buffer)))
 
 ;;;###autoload
 (defun agent-shell-menu-next-buffer (&optional backward)
@@ -226,26 +224,9 @@ With BACKWARD non-nil, move in the opposite direction.  Consecutive
 navigation commands keep a stable snapshot until another command runs.
 Shells with no recorded activity sort after those with timestamps."
   (interactive "P")
-  (unless (memq last-command '(agent-shell-menu-next-buffer agent-shell-menu-previous-buffer))
-    (setq agent-shell-menu--cycle-buffers
-          (seq-sort #'agent-shell-menu--older-activity-p (agent-shell-buffers))))
-  (setq agent-shell-menu--cycle-buffers
-        (seq-filter #'buffer-live-p agent-shell-menu--cycle-buffers))
-  (unless agent-shell-menu--cycle-buffers
-    (user-error "No live agent-shell buffers"))
-  (let* ((candidates (agent-shell-menu--cycle-candidate-buffers))
-         (current (agent-shell-menu--session-shell-buffer)))
-    (unless candidates
-      (user-error "All other agent-shell buffers are displayed in other windows"))
-    (when (and (= (length candidates) 1)
-               (eq (car candidates) current)
-               (> (length agent-shell-menu--cycle-buffers) 1))
-      (user-error "All other agent-shell buffers are displayed in other windows"))
-    (let* ((position (seq-position candidates current))
-           (index (if position
-                      (mod (+ position (if backward -1 1)) (length candidates))
-                    (if backward (1- (length candidates)) 0))))
-      (agent-shell-menu--display-shell (nth index candidates)))))
+  (unless (cmdr-cycle-group-get 'agent-shell)
+    (agent-shell-menu--register-cycle-group))
+  (cmdr-cycle-next-buffer backward 'agent-shell))
 
 ;;;###autoload
 (defun agent-shell-menu-previous-buffer ()
@@ -1420,6 +1401,7 @@ Makers whose client fails to build are skipped with a logged message."
   (interactive)
   (setq agent-shell-buffer-name-format #'agent-shell-menu-format-buffer-name)
   (setq agent-shell-agent-configs #'agent-shell-menu-installed-agent-configs)
+  (agent-shell-menu--register-cycle-group)
   (agent-shell-menu-mode-key "e" agent-shell-queue-capture-menu)
   (agent-shell-menu-mode-key "R" agent-shell-menu-name-buffer)
   (agent-shell-menu-mode-key "m" agent-shell-menu-dispatch)
