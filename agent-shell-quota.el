@@ -187,6 +187,16 @@ Returns nil when TIMESTAMP is nil, empty, invalid, or at/before epoch 0."
         (concat "$" num)
       (format "%s %s" num currency))))
 
+(defun agent-shell-quota--window-family (text)
+  "Return quota pool family symbol for model or window TEXT, or nil."
+  (when (stringp text)
+    (let ((case-fold-search t))
+      (cond
+       ((string-match-p "claude\\|gpt\\|opus\\|sonnet\\|haiku\\|openai" text)
+        'claude-gpt)
+       ((string-match-p "gemini\\|orchestrator" text)
+        'gemini)))))
+
 (defun agent-shell-quota--extract-windows (obj)
   "Extract a list of `agent-shell-quota-window' from parsed provider OBJ."
   (let* ((usage (map-elt obj 'usage))
@@ -197,58 +207,126 @@ Returns nil when TIMESTAMP is nil, empty, invalid, or at/before epoch 0."
                    (map-elt (map-elt usage 'identity) 'loginMethod)))
          (extra-windows (map-elt usage 'extraRateWindows))
          (provider-cost (map-elt usage 'providerCost))
-         (windows nil))
-    (if (and (listp extra-windows) extra-windows)
-        (dolist (item extra-windows)
-          (let* ((title (or (map-elt item 'title)
-                            (map-elt item 'id)
-                            "Window"))
-                 (win (map-elt item 'window))
-                 (pct (map-elt win 'usedPercent))
-                 (resets (agent-shell-quota--parse-iso8601
-                          (map-elt win 'resetsAt))))
-            (push (make-agent-shell-quota-window
-                   :label title
-                   :used-percent (when (numberp pct) (float pct))
-                   :resets-at resets
-                   :note source)
-                  windows)))
-      (dolist (slot '((primary . "Primary")
-                      (secondary . "Secondary")
-                      (tertiary . "Tertiary")))
-        (when-let* ((key (car slot))
-                    (win (map-elt usage key)))
-          (let* ((label (or (map-elt labels key) (cdr slot)))
-                 (pct (map-elt win 'usedPercent))
-                 (resets (agent-shell-quota--parse-iso8601
-                          (map-elt win 'resetsAt)))
-                 (pace-summary (map-elt (map-elt pace key) 'summary)))
-            (push (make-agent-shell-quota-window
-                   :label label
-                   :used-percent (when (numberp pct) (float pct))
-                   :resets-at resets
-                   :note (or pace-summary source))
-                  windows)))))
-    (when-let* ((cost provider-cost)
-                (limit (map-elt cost 'limit))
-                ((and (numberp limit) (> limit 0))))
-      (let* ((used (or (map-elt cost 'used) 0))
-             (currency (map-elt cost 'currencyCode))
-             (period (or (map-elt cost 'period) "Spend limit"))
-             (pct (* 100.0 (/ (float used) (float limit))))
-             (pair (format "%s / %s"
-                           (agent-shell-quota--format-currency used currency)
-                           (agent-shell-quota--format-currency limit currency)))
-             (note (if (and (stringp plan) (not (string-empty-p plan)))
-                       (format "%s (%s)" pair plan)
-                     pair)))
-        (push (make-agent-shell-quota-window
-               :label period
-               :used-percent pct
-               :resets-at nil
-               :note note)
-              windows)))
-    (nreverse windows)))
+         (buckets (make-hash-table :test #'equal))
+         (bucket-keys nil)
+         (family-counts (make-hash-table :test #'eq))
+         (idx 0))
+    (when (listp extra-windows)
+      (seq-do
+       (lambda (item)
+         (let* ((id (or (map-elt item 'id) ""))
+                (title (or (map-elt item 'title)
+                           (unless (string-empty-p id) id)
+                           "Window"))
+                (win (map-elt item 'window))
+                (pct (when (numberp (map-elt win 'usedPercent))
+                       (float (map-elt win 'usedPercent))))
+                (resets (agent-shell-quota--parse-iso8601
+                         (map-elt win 'resetsAt)))
+                (mins (map-elt win 'windowMinutes))
+                (family (agent-shell-quota--window-family title))
+                (per-model-p
+                 (or (string-prefix-p "MODEL_PLACEHOLDER_" id)
+                     (and (null mins)
+                          (not (let ((case-fold-search t))
+                                 (string-match-p
+                                  "\\b\\(5-?h\\(our\\)?\\|weekly\\|daily\\|monthly\\)\\b"
+                                  title))))))
+                (key (if per-model-p
+                         (list 'model family mins pct resets)
+                       (list 'summary idx))))
+           (setq idx (1+ idx))
+           (if-let* ((existing (map-elt buckets key)))
+               (aset existing 4 (1+ (aref existing 4)))
+             (push key bucket-keys)
+             (when family
+               (setf (map-elt family-counts family)
+                     (1+ (or (map-elt family-counts family) 0))))
+             (setf (map-elt buckets key)
+                   (vector family title pct resets 1)))))
+       extra-windows))
+    (let* ((extra-list
+            (thread-last (nreverse bucket-keys)
+                         (seq-map
+                          (lambda (key)
+                            (let* ((b (map-elt buckets key))
+                                   (family (aref b 0))
+                                   (title (aref b 1))
+                                   (count (aref b 4))
+                                   (label
+                                    (cond
+                                     ((= count 1) title)
+                                     ((and (eq family 'gemini)
+                                           (= (or (map-elt family-counts 'gemini) 0) 1))
+                                      (or (map-elt labels 'primary) "Gemini Models"))
+                                     ((and (eq family 'claude-gpt)
+                                           (= (or (map-elt family-counts 'claude-gpt) 0) 1))
+                                      (or (map-elt labels 'secondary) "Claude and GPT"))
+                                     (t (format "%s (+%d)" title (1- count)))))
+                                   (note
+                                    (cond
+                                     ((= count 1) source)
+                                     ((string-empty-p source) (format "%d models" count))
+                                     (t (format "%s (%d models)" source count)))))
+                              (make-agent-shell-quota-window
+                               :label label
+                               :used-percent (aref b 2)
+                               :resets-at (aref b 3)
+                               :note note))))))
+           (slot-list
+            (thread-last '((primary . "Primary")
+                           (secondary . "Secondary")
+                           (tertiary . "Tertiary"))
+                         (seq-map
+                          (lambda (slot)
+                            (when-let* ((key (car slot))
+                                        (win (map-elt usage key)))
+                              (let* ((label (or (map-elt labels key) (cdr slot)))
+                                     (family (agent-shell-quota--window-family label))
+                                     (pct (when (numberp (map-elt win 'usedPercent))
+                                            (float (map-elt win 'usedPercent))))
+                                     (resets (agent-shell-quota--parse-iso8601
+                                              (map-elt win 'resetsAt)))
+                                     (covered-p
+                                      (and extra-list
+                                           (seq-some
+                                            (lambda (ew)
+                                              (if family
+                                                  (eq (agent-shell-quota--window-family
+                                                       (agent-shell-quota-window-label ew))
+                                                      family)
+                                                (or (equal (agent-shell-quota-window-label ew)
+                                                           label)
+                                                    (and (equal (agent-shell-quota-window-used-percent ew)
+                                                                pct)
+                                                         (equal (agent-shell-quota-window-resets-at ew)
+                                                                resets)))))
+                                            extra-list))))
+                                (unless covered-p
+                                  (make-agent-shell-quota-window
+                                   :label label
+                                   :used-percent pct
+                                   :resets-at resets
+                                   :note (or (map-elt (map-elt pace key) 'summary)
+                                             source)))))))
+                         (seq-filter #'identity)))
+           (cost-list
+            (when-let* ((cost provider-cost)
+                        (limit (map-elt cost 'limit))
+                        ((and (numberp limit) (> limit 0))))
+              (let* ((used (or (map-elt cost 'used) 0))
+                     (currency (map-elt cost 'currencyCode))
+                     (pair (format "%s / %s"
+                                   (agent-shell-quota--format-currency used currency)
+                                   (agent-shell-quota--format-currency limit currency))))
+                (list (make-agent-shell-quota-window
+                       :label (or (map-elt cost 'period) "Spend limit")
+                       :used-percent (* 100.0 (/ (float used) (float limit)))
+                       :resets-at nil
+                       :note (if (and (stringp plan) (not (string-empty-p plan)))
+                                 (format "%s (%s)" pair plan)
+                               pair)))))))
+      (append extra-list slot-list cost-list))))
 
 (defun agent-shell-quota--parse-output (provider json-string &optional now)
   "Parse `codexbar' JSON-STRING for PROVIDER into an entry struct.
@@ -761,25 +839,22 @@ seconds.  Click to open a report popup; right-click to open the quota menu."
 
 (defun agent-shell-quota--select-buffer-windows (provider windows)
   "Select display WINDOWS for PROVIDER in the current `agent-shell' buffer."
-  (let* ((case-fold-search t)
-         (model (when (and (boundp 'agent-shell--state)
+  (let* ((model (when (and (boundp 'agent-shell--state)
                            agent-shell--state
                            (fboundp 'agent-shell--current-model-id))
                   (agent-shell--current-model-id agent-shell--state)))
-         (matched (cond
-                   ((not (equal provider "antigravity")) windows)
-                   ((and (stringp model)
-                         (string-match-p "claude\\|gpt\\|opus\\|sonnet\\|haiku" model))
-                    (seq-filter (lambda (w)
-                                  (string-match-p "claude\\|gpt"
-                                                  (or (agent-shell-quota-window-label w) "")))
-                                windows))
-                   (t
-                    (seq-filter (lambda (w)
-                                  (string-match-p "gemini"
-                                                  (or (agent-shell-quota-window-label w) "")))
-                                windows)))))
-    (seq-take (or matched windows) 2)))
+         (selected
+          (if (equal provider "antigravity")
+              (let ((target (or (agent-shell-quota--window-family model)
+                                'gemini)))
+                (seq-filter
+                 (lambda (w)
+                   (eq (agent-shell-quota--window-family
+                        (agent-shell-quota-window-label w))
+                       target))
+                 windows))
+            windows)))
+    (seq-take selected 2)))
 
 ;;;###autoload
 (defun agent-shell-quota-buffer-segment ()

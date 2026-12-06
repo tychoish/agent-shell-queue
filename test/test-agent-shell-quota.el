@@ -25,6 +25,10 @@
   "[{\"provider\":\"antigravity\",\"source\":\"cli\",\"rateWindowLabels\":{\"primary\":\"Gemini Models\",\"secondary\":\"Claude and GPT\"},\"usage\":{\"primary\":{\"usedPercent\":45.1,\"windowMinutes\":300,\"resetsAt\":\"2026-11-27T02:29:36Z\"},\"secondary\":{\"usedPercent\":0,\"windowMinutes\":300,\"resetsAt\":\"1970-01-01T00:00:00Z\"},\"extraRateWindows\":[{\"id\":\"gemini-5h\",\"title\":\"Gemini 5-hour\",\"window\":{\"usedPercent\":45.1,\"windowMinutes\":300,\"resetsAt\":\"2026-11-27T02:29:36Z\"}},{\"id\":\"gemini-weekly\",\"title\":\"Gemini weekly\",\"window\":{\"usedPercent\":32.1,\"windowMinutes\":10080,\"resetsAt\":\"2026-12-03T16:29:36Z\"}},{\"id\":\"3p-5h\",\"title\":\"Claude/GPT 5-hour\",\"window\":{\"usedPercent\":0,\"windowMinutes\":300,\"resetsAt\":\"1970-01-01T00:00:00Z\"}},{\"id\":\"3p-weekly\",\"title\":\"Claude/GPT weekly\",\"window\":{\"usedPercent\":0,\"windowMinutes\":10080,\"resetsAt\":\"1970-01-01T00:00:00Z\"}}]}}]"
   "Recorded `codexbar --provider antigravity --json' fixture.")
 
+(defconst test-agent-shell-quota--antigravity-fallback-json
+  "[{\"provider\":\"antigravity\",\"source\":\"cli\",\"rateWindowLabels\":{\"secondary\":\"Claude and GPT\"},\"usage\":{\"loginMethod\":\"Google AI Pro\",\"primary\":null,\"secondary\":{\"usedPercent\":0,\"resetsAt\":\"2026-12-06T14:12:58Z\"},\"tertiary\":null,\"extraRateWindows\":[{\"id\":\"MODEL_PLACEHOLDER_M427\",\"title\":\"Gemini 4 Carbon (High)\",\"window\":{\"usedPercent\":8.32842,\"resetsAt\":\"2026-12-06T14:05:54Z\"}},{\"id\":\"MODEL_PLACEHOLDER_M525\",\"title\":\"Gemini 4 Hydrogen (High)\",\"window\":{\"usedPercent\":8.32842,\"resetsAt\":\"2026-12-06T14:05:54Z\"}},{\"id\":\"MODEL_PLACEHOLDER_M528\",\"title\":\"Gemini 4 Hydrogen (XHigh)\",\"window\":{\"usedPercent\":8.32842,\"resetsAt\":\"2026-12-06T14:05:54Z\"}},{\"id\":\"MODEL_PLACEHOLDER_M681\",\"title\":\"Orchestrator (Argon)\",\"window\":{\"usedPercent\":8.32842,\"resetsAt\":\"2026-12-06T14:05:54Z\"}}]}}]"
+  "Recorded `codexbar --provider antigravity --json' GetUserStatus fallback fixture.")
+
 ;;; Parsing Tests
 
 (ert-deftest test-agent-shell-quota/parse-codex ()
@@ -78,6 +82,39 @@
                     (agent-shell-quota--format-reset
                      (agent-shell-quota-window-resets-at (nth 2 windows)) 1000.0))
                    "---"))))
+
+(ert-deftest test-agent-shell-quota/parse-antigravity-fallback-shared-and-secondary ()
+  "Antigravity fallback collapses shared model quotas and retains secondary."
+  (let* ((entry (agent-shell-quota--parse-output
+                 "antigravity" test-agent-shell-quota--antigravity-fallback-json 1000.0))
+         (windows (agent-shell-quota-entry-windows entry)))
+    (should (eq (agent-shell-quota-entry-status entry) 'ok))
+    (should (= (length windows) 2))
+    (let ((w1 (nth 0 windows))
+          (w2 (nth 1 windows)))
+      (should (equal (agent-shell-quota-window-label w1) "Gemini Models"))
+      (should (< (abs (- (agent-shell-quota-window-used-percent w1) 8.32842)) 0.001))
+      (should (numberp (agent-shell-quota-window-resets-at w1)))
+      (should (equal (agent-shell-quota-window-note w1) "cli (4 models)"))
+      (should (equal (agent-shell-quota-window-label w2) "Claude and GPT"))
+      (should (= (agent-shell-quota-window-used-percent w2) 0.0))
+      (should (numberp (agent-shell-quota-window-resets-at w2)))
+      (should (equal (agent-shell-quota-window-note w2) "cli")))))
+
+(ert-deftest test-agent-shell-quota/parse-antigravity-diverging-models ()
+  "Per-model entries with differing usage remain separate windows."
+  (let* ((json "[{\"provider\":\"antigravity\",\"source\":\"cli\",\"rateWindowLabels\":{\"secondary\":\"Claude and GPT\"},\"usage\":{\"secondary\":{\"usedPercent\":0,\"resetsAt\":\"2026-12-06T14:12:58Z\"},\"extraRateWindows\":[{\"id\":\"MODEL_PLACEHOLDER_M427\",\"title\":\"Gemini 4 Carbon (High)\",\"window\":{\"usedPercent\":0,\"resetsAt\":\"2026-12-06T14:05:54Z\"}},{\"id\":\"MODEL_PLACEHOLDER_M525\",\"title\":\"Gemini 4 Hydrogen (High)\",\"window\":{\"usedPercent\":0,\"resetsAt\":\"2026-12-06T14:05:54Z\"}},{\"id\":\"MODEL_PLACEHOLDER_M681\",\"title\":\"Orchestrator (Argon)\",\"window\":{\"usedPercent\":22.5,\"resetsAt\":\"2026-12-06T14:05:54Z\"}}]}}]")
+         (entry (agent-shell-quota--parse-output "antigravity" json 1000.0))
+         (windows (agent-shell-quota-entry-windows entry)))
+    (should (= (length windows) 3))
+    (should (equal (agent-shell-quota-window-label (nth 0 windows))
+                   "Gemini 4 Carbon (High) (+1)"))
+    (should (equal (agent-shell-quota-window-note (nth 0 windows)) "cli (2 models)"))
+    (should (equal (agent-shell-quota-window-label (nth 1 windows))
+                   "Orchestrator (Argon)"))
+    (should (= (agent-shell-quota-window-used-percent (nth 1 windows)) 22.5))
+    (should (equal (agent-shell-quota-window-label (nth 2 windows))
+                   "Claude and GPT"))))
 
 ;;; Formatting and Threshold Tests
 
@@ -280,6 +317,38 @@
         (should (equal (seq-map #'agent-shell-quota-window-label
                                (agent-shell-quota--select-buffer-windows "antigravity" windows))
                        '("Claude/GPT 5-hour" "Claude/GPT weekly")))))))
+
+(ert-deftest test-agent-shell-quota/buffer-segment-antigravity-fallback ()
+  "Fallback Antigravity cache renders single pool per family and avoids cross-family fallback."
+  (let ((agent-shell-quota--cache (make-hash-table :test #'equal))
+        (agent-shell-quota-providers '("antigravity")))
+    (setf (map-elt agent-shell-quota--cache "antigravity")
+          (agent-shell-quota--parse-output
+           "antigravity" test-agent-shell-quota--antigravity-fallback-json 1000.0))
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . antigravity)))))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "gemini-4-hydrogen")))
+        (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                       "92%")))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "orchestrator-argon")))
+        (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                       "92%")))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "claude-4-sonnet")))
+        (should (equal (substring-no-properties (agent-shell-quota-buffer-segment))
+                       "100%"))))
+    ;; If Claude/GPT window is missing, don't show Gemini quota for a Claude model
+    (setf (agent-shell-quota-entry-windows (map-elt agent-shell-quota--cache "antigravity"))
+          (list (make-agent-shell-quota-window :label "Gemini Models" :used-percent 10.0)))
+    (with-temp-buffer
+      (setq major-mode 'agent-shell-mode)
+      (setq-local agent-shell--state '((:agent-config . ((:identifier . antigravity)))))
+      (cl-letf (((symbol-function 'agent-shell--current-model-id)
+                 (lambda (_) "claude-4-sonnet")))
+        (should-not (agent-shell-quota-buffer-segment))))))
 
 (ert-deftest test-agent-shell-quota/capacity-bars ()
   "Capacity inverts the displayed percentage while retaining usage severity."
