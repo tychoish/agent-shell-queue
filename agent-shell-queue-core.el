@@ -580,7 +580,13 @@ nil BUF-OR-NIL (unassigned) always accepts any kind.  Returns t on success."
   reenqueued-from
   reenqueued-as
   delay-before
-  delay-after)
+  delay-after
+  proposal)
+
+(autoload 'agent-shell-queue--assert-proposal-released "agent-shell-queue-proposals")
+(autoload 'agent-shell-queue--assert-proposal-copyable "agent-shell-queue-proposals")
+(autoload 'agent-shell-queue--invalidate-proposal "agent-shell-queue-proposals")
+(autoload 'agent-shell-queue--reject-proposal "agent-shell-queue-proposals")
 
 (defun agent-shell-queue--item-well-formed-p (item)
   "Return non-nil when ITEM has the minimum shape the queue UI requires.
@@ -677,6 +683,8 @@ so that the setf on the store struct slot stays in the same file as the struct."
   "Reset ITEM's status from `running' to `active' for cross-session reload.
 Defined here so setf on item struct slots stays in the same file as the struct."
   (setf (agent-shell-queue-item-status item) 'active)
+  (when (agent-shell-queue-item-proposal item)
+    (agent-shell-queue--invalidate-proposal item))
   (setf (agent-shell-queue-item-dispatched item) nil))
 
  (cl-defstruct (agent-shell-queue-queue
@@ -1397,6 +1405,14 @@ Unassigned items display in blue and sort after all shell-assigned items."
       item)))
 
 (defun agent-shell-queue-remove (id)
+  "Remove ordinary item ID, or reject a proposal and retain its request record."
+  (agent-shell-queue--ensure-loaded)
+  (let ((pair (agent-shell-queue--item-by-id id)))
+    (if (and pair (agent-shell-queue-item-proposal (cdr pair)))
+        (agent-shell-queue--reject-proposal (cdr pair))
+      (agent-shell-queue--remove-item id))))
+
+(defun agent-shell-queue--remove-item (id)
   "Remove the item with ID from the queue.  Save.
 Drops the `turn-complete' subscription for any bucket that becomes empty.
 Cancels any pending wait timer for the item.
@@ -1441,6 +1457,7 @@ Returns t to proceed, nil to skip.  When user answers \\='a\\=', sets
   (when-let* ((pair (agent-shell-queue--item-by-id id))
               (item (cdr pair)))
     (agent-shell-queue--assert-not-running item)
+    (agent-shell-queue--assert-proposal-released item)
     (setf (agent-shell-queue-item-status item)
           (if (eq (agent-shell-queue-item-status item) 'active)
               'blocked.skip
@@ -1453,6 +1470,7 @@ For blocked.task, cascades active to subsequent blocked.dep items."
   (when-let* ((pair (agent-shell-queue--item-by-id id))
               (buf-name (car pair))
               (item (cdr pair)))
+    (agent-shell-queue--assert-proposal-released item)
     (setq agent-shell-queue--stale-item-ids
           (delete id agent-shell-queue--stale-item-ids))
     (pcase (agent-shell-queue-item-status item)
@@ -1478,13 +1496,17 @@ For blocked.task, cascades active to subsequent blocked.dep items."
   (when-let* ((pair (agent-shell-queue--item-by-id id)))
     (agent-shell-queue--assert-not-running (cdr pair))
     (setf (agent-shell-queue-item-args (cdr pair)) (agent-shell-queue--clean-args new-prompt))
+    (agent-shell-queue--invalidate-proposal (cdr pair))
     (agent-shell-queue--save)))
 
 (defun agent-shell-queue-set-background-task (id flag)
   "Set the background flag of item ID to FLAG.  Save."
   (agent-shell-queue--ensure-loaded)
   (when-let* ((pair (agent-shell-queue--item-by-id id)))
+    (when (agent-shell-queue-item-proposal (cdr pair))
+      (agent-shell-queue--assert-not-running (cdr pair)))
     (setf (agent-shell-queue-item-background (cdr pair)) flag)
+    (agent-shell-queue--invalidate-proposal (cdr pair))
     (agent-shell-queue--save)))
 
 (defun agent-shell-queue--move (id delta)
@@ -1522,6 +1544,7 @@ The copy gets a new ID, status `active', and a fresh creation timestamp.
 Args, kind, background, executor, and directory are carried over.
 Returns the new item's ID."
   (agent-shell-queue--ensure-loaded)
+  (agent-shell-queue--assert-proposal-copyable item)
   (let* ((new-id (agent-shell-queue--gen-id))
          (copy (agent-shell-queue-item--make
                 :id new-id
@@ -1560,7 +1583,8 @@ Returns the new item's ID."
 (defun agent-shell-queue--insert-resume-task (buf-name aborted-item)
   "Insert a blocked.task resume item after ABORTED-ITEM in BUF-NAME.
 The item asks to resume from the aborted task's arguments."
-  (let* ((prev-args (agent-shell-queue-item-args aborted-item))
+  (unless (agent-shell-queue-item-proposal aborted-item)
+   (let* ((prev-args (agent-shell-queue-item-args aborted-item))
          (resume-args (format "resume work on previous task:\n\n```\n%s\n```" prev-args))
          (new-item (agent-shell-queue-item--make
                     :id (agent-shell-queue--gen-id)
@@ -1580,7 +1604,7 @@ The item asks to resume from the aborted task's arguments."
                     (setf (agent-shell-queue-item-status it) 'blocked.dep)))
                 (seq-take-while
                  (lambda (it) (not (eq (agent-shell-queue-item-status it) 'blocked.task)))
-                 (seq-drop items (1+ idx))))))))
+                 (seq-drop items (1+ idx)))))))))
 
 (defun agent-shell-queue--assign-item (id new-buf-name)
   "Move the item with ID to the NEW-BUF-NAME bucket.
@@ -1954,6 +1978,7 @@ the buffer's turn-complete event fires.  Running and done items are not
 persisted across sessions.  If the item has a non-nil executor field, it
 is called as (funcall executor item args) instead of normal kind dispatch."
   (when-let* ((pair (agent-shell-queue--item-by-id id)))
+    (agent-shell-queue--assert-proposal-released (cdr pair) (car pair))
     (let* ((bucket-name (car pair))
            (item (cdr pair))
            (dir-queue-p (agent-shell-queue--dir-bucket-p bucket-name))
@@ -2699,6 +2724,7 @@ immediately (normal path).  When a running item exists for that buffer:
               (buf-name (car pair))
               (item (cdr pair))
               (status (agent-shell-queue-item-status item)))
+    (agent-shell-queue--assert-proposal-released item buf-name)
     (if (not (agent-shell-queue--has-running-item-p buf-name))
         (progn
           (when (agent-shell-queue--blocked-status-p status)
@@ -2756,6 +2782,7 @@ for a live replacement."
   (when-let* ((pair (or (agent-shell-queue--item-by-id id)
                         (user-error "No queue item with id %s" id)))
               (old-item (cdr pair))
+              (_ (agent-shell-queue--assert-proposal-copyable old-item))
               (buf (or (get-buffer (car pair))
                        (or (agent-shell-queue--pick-buffer
                             (format "Buffer '%s' is gone. Re-enqueue to: " (car pair)))
@@ -2837,6 +2864,8 @@ Running items may only be interrupted via the abort command."
       (push (format "item '%s': invalid status '%s'" (or id "?") status-str) errors))
     (unless (memq kind '(prompt pause context emacs wait compact))
       (push (format "item '%s': invalid kind '%s'" (or id "?") kind-str) errors))
+    (when (and orig (agent-shell-queue-item-proposal orig))
+      (push (format "item '%s': edit proposals through the item editor" id) errors))
     (when orig
       (when (and created
                  (not (equal (float created)

@@ -30,6 +30,7 @@
 (declare-function agent-shell-queue-store-format "agent-shell-queue-core")
 (declare-function agent-shell-queue-store-file "agent-shell-queue-core")
 (declare-function agent-shell-queue-item-to-plist "agent-shell-queue-core")
+(declare-function agent-shell-queue-item-proposal "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-item-from-plist "agent-shell-queue-core")
 (declare-function agent-shell-queue-item--make "agent-shell-queue-core")
 (declare-function agent-shell-queue--executor-name "agent-shell-queue-core")
@@ -218,7 +219,8 @@ executor as its registry name string or JSON null."
    :directory (or (agent-shell-queue-item-directory item) :null)
    :executor (or (agent-shell-queue--executor-name (agent-shell-queue-item-executor item)) :null)
    :delay_before (or (agent-shell-queue-item-delay-before item) :null)
-   :delay_after (or (agent-shell-queue-item-delay-after item) :null)))
+   :delay_after (or (agent-shell-queue-item-delay-after item) :null)
+   :proposal (or (agent-shell-queue-item-proposal item) :null)))
 
 (defun agent-shell-queue--item-from-json (obj)
   "Reconstruct a queue item from JSON-parsed plist OBJ.
@@ -242,7 +244,9 @@ executor resolved from the registry (nil when absent or unknown)."
    :delay-before (let ((db (or (plist-get obj :delay_before) (plist-get obj :delay-before))))
                    (unless (or (null db) (eq db :null)) db))
    :delay-after (let ((da (or (plist-get obj :delay_after) (plist-get obj :delay-after))))
-                  (unless (or (null da) (eq da :null)) da))))
+                  (unless (or (null da) (eq da :null)) da))
+   :proposal (let ((proposal (plist-get obj :proposal)))
+               (unless (eq proposal :null) proposal))))
 
 (defun agent-shell-queue--serialize-json (items)
   "Serialize ITEMS to a JSON string."
@@ -282,7 +286,8 @@ Status is stored as a string; background as t or nil."
          (cons "directory" (or (agent-shell-queue-item-directory item) :null))
          (cons "executor" (or (agent-shell-queue--executor-name (agent-shell-queue-item-executor item)) :null))
          (cons "delay_before" (or (agent-shell-queue-item-delay-before item) :null))
-         (cons "delay_after" (or (agent-shell-queue-item-delay-after item) :null)))
+         (cons "delay_after" (or (agent-shell-queue-item-delay-after item) :null))
+         (cons "proposal" (or (agent-shell-queue-item-proposal item) :null)))
    '(hash-table :test equal)))
 
 (defun agent-shell-queue--item-from-yaml (obj)
@@ -305,7 +310,9 @@ Status is stored as a string; background as t or nil."
    :delay-before (let ((db (or (map-elt obj "delay_before") (map-elt obj "delay-before"))))
                    (unless (or (null db) (eq db :null)) db))
    :delay-after (let ((da (or (map-elt obj "delay_after") (map-elt obj "delay-after"))))
-                  (unless (or (null da) (eq da :null)) da))))
+                  (unless (or (null da) (eq da :null)) da))
+   :proposal (let ((proposal (map-elt obj "proposal")))
+               (unless (eq proposal :null) proposal))))
 
 (defun agent-shell-queue--serialize-yaml (items)
   "Serialize ITEMS to a YAML string via `yaml-encode'."

@@ -45,6 +45,7 @@
     (running . "DOING")
     (paused  . "WAIT")
     (blocked . "HOLD")
+    (blocked.review . "HOLD")
     (draft      . "DRAFT")
     (done       . "DONE")
     (aborted    . "ABORTED")
@@ -92,7 +93,8 @@
                       (cons "BACKGROUND" (if (agent-shell-queue-item-background item) "t" "nil"))
                       (cons "CREATED"    (agent-shell-queue-org--ts (agent-shell-queue-item-created item)))
                       (cons "DISPATCHED" (agent-shell-queue-org--ts (agent-shell-queue-item-dispatched item)))
-                      (cons "COMPLETED"  (agent-shell-queue-org--ts (agent-shell-queue-item-completed item)))))
+                      (cons "COMPLETED"  (agent-shell-queue-org--ts (agent-shell-queue-item-completed item)))
+                      (cons "PROPOSAL" (or (agent-shell-queue-item-proposal item) ""))))
          (node-props (mapcar (lambda (p)
                                (org-element-create 'node-property
                                                   (list :key (car p) :value (cdr p))))
@@ -191,7 +193,9 @@ Must be called in the buffer where ITEM-HL was parsed."
      :background (equal (funcall prop "BACKGROUND") "t")
      :created (agent-shell-queue-org--parse-ts (funcall prop "CREATED"))
      :dispatched (agent-shell-queue-org--parse-ts (funcall prop "DISPATCHED"))
-     :completed (agent-shell-queue-org--parse-ts (funcall prop "COMPLETED")))))
+     :completed (agent-shell-queue-org--parse-ts (funcall prop "COMPLETED"))
+     :proposal (let ((proposal (funcall prop "PROPOSAL")))
+                 (unless (or (null proposal) (string-empty-p proposal)) proposal)))))
 
 (defun agent-shell-queue-org--headlines-of (element)
   "Return the direct headline children of ELEMENT as a list."

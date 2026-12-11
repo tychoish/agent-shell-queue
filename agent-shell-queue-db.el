@@ -66,7 +66,9 @@ to store the database at a custom location.")
      completed  REAL,
      response   TEXT,
      position   INTEGER NOT NULL DEFAULT 0,
-     executor   TEXT
+     executor   TEXT,
+     proposal   TEXT,
+     directory  TEXT
    )"
   "DDL for the items table.")
 
@@ -77,13 +79,13 @@ to store the database at a custom location.")
 (defconst agent-shell-queue-db--insert-item
   "INSERT OR REPLACE INTO items
      (id, bucket, prompt, status, kind, background,
-      created, dispatched, completed, response, position, executor)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      created, dispatched, completed, response, position, executor, proposal, directory)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   "Parameterized INSERT for a single queue item.")
 
 (defconst agent-shell-queue-db--select-items
   "SELECT id, bucket, prompt, status, kind, background,
-          created, dispatched, completed, response, executor
+          created, dispatched, completed, response, executor, proposal, directory
    FROM items
    ORDER BY bucket, position"
   "SELECT to reconstruct the full items alist on load.")
@@ -117,7 +119,13 @@ to store the database at a custom location.")
       (condition-case nil
           (sqlite-execute agent-shell-queue-db--connection
                           agent-shell-queue-db--migrate-add-executor)
-        (error nil))))
+        (error nil))
+      (dolist (column '("proposal" "directory"))
+        (unless (seq-some (lambda (row) (equal column (nth 1 row)))
+                          (sqlite-select agent-shell-queue-db--connection
+                                         "PRAGMA table_info(items)"))
+          (sqlite-execute agent-shell-queue-db--connection
+                          (format "ALTER TABLE items ADD COLUMN %s TEXT" column))))))
   agent-shell-queue-db--connection)
 
 (defun agent-shell-queue-db--close ()
@@ -154,7 +162,9 @@ Called as `agent-shell-queue-save-function' when the DB backend is active."
                                        (agent-shell-queue-item-completed item)
                                        (agent-shell-queue-item-response item)
                                        pos
-                                       (agent-shell-queue--executor-name (agent-shell-queue-item-executor item))))
+                                       (agent-shell-queue--executor-name (agent-shell-queue-item-executor item))
+                                       (agent-shell-queue-item-proposal item)
+                                       (agent-shell-queue-item-directory item)))
                                 (setq pos (1+ pos)))
                               (cdr pair))))
                   agent-shell-queue--items)
@@ -177,7 +187,8 @@ Called as `agent-shell-queue-load-function' when the DB backend is active."
         (result nil))
     (seq-do (lambda (row)
               (cl-destructuring-bind
-                  (id bucket prompt status-str kind-str bg created dispatched completed response executor-name)
+                  (id bucket prompt status-str kind-str bg created dispatched completed
+                      response executor-name proposal directory)
                   row
                 (let* ((status (condition-case nil (intern (or status-str "active")) (error 'active)))
                        (kind   (condition-case nil (intern (or kind-str "prompt"))   (error 'prompt)))
@@ -191,6 +202,8 @@ Called as `agent-shell-queue-load-function' when the DB backend is active."
                                 :dispatched dispatched
                                 :completed completed
                                 :response response
+                                :proposal proposal
+                                :directory directory
                                 :executor (agent-shell-queue--executor-from-plist executor-name)))
                        (pair (assoc bucket result)))
                   (if pair
@@ -278,7 +291,7 @@ Shows per-bucket item counts and a tabular dump of all persisted rows."
             (seq-do (lambda (row)
                       (cl-destructuring-bind
                           (id bucket prompt status-str kind-str bg _created
-                              _dispatched _completed _response _executor)
+                              _dispatched _completed _response _executor _proposal _directory)
                           row
                         (insert (format "%-8s %-30s %-10s %-8s %-6s %s\n"
                                         id

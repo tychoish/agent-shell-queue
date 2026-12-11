@@ -2897,8 +2897,9 @@ individually paused before raw edit began stays paused afterward.")
                               (seq-map (lambda (pair)
                                          (when-let* ((items (seq-remove
                                                              (lambda (item)
-                                                               (memq (agent-shell-queue-item-status item)
-                                                                     '(done running)))
+                                                               (or (agent-shell-queue-item-proposal item)
+                                                                   (memq (agent-shell-queue-item-status item)
+                                                                         '(done running))))
                                                              (cdr pair))))
                                            (map-into (list (cons "buffer" (car pair))
                                                            (cons "items"
@@ -3008,8 +3009,9 @@ cancel with \\[agent-shell-queue-raw-edit-cancel]."
                          (seq-map (lambda (it)
                                     (let ((kept (seq-filter
                                                  (lambda (item)
-                                                   (memq (agent-shell-queue-item-status item)
-                                                         '(running done)))
+                                                   (or (agent-shell-queue-item-proposal item)
+                                                       (memq (agent-shell-queue-item-status item)
+                                                             '(running done))))
                                                  (cdr it))))
                                       (when kept (cons (car it) kept)))))
                          (seq-remove #'null))))
