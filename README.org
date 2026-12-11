@@ -222,6 +222,35 @@ for the full license text.
 
 * Choosing how to submit
 
+** Agent-authored proposals
+
+Use =asq_propose= for work needing human review. Supply explicit =prompt=,
+=buffer= and =request_id= values. Optional =source= contains =provider=
+and =entry_ids= context references, not instructions. Creation persists
+the item in =blocked.review= and never dispatches it.
+
+In the queue or item view, Send reviews the complete prompt, destination
+and source, then releases and dispatches. Alternatively, use
+=M-x agent-shell-queue-release-proposal= to release without forcing
+immediate dispatch. There is no MCP release tool. Remove rejects a
+proposal. Prompt/background edits invalidate release. Moving destinations
+or changing the shell directory prevents dispatch under an old release.
+A missing destination requires a new proposal for the intended live shell.
+
+Retry creation with the same =request_id= and original payload to recover
+the original item without overwriting human edits. Conflicting reuse
+fails. Completed/rejected records stay in the store after Remove/Archive
+to prevent duplication; externally clearing the store clears this
+guarantee. Copy, reenqueue and automatic abort-resume cannot replay a
+proposal: use a new request ID. Raw YAML editing excludes proposals;
+use the item editor. File formats and SQLite preserve proposal metadata.
+
+Use =asq_enqueue= for already authorized runnable work. Release/dispatch
+doesn't mean completion: inspect status, outcome and response. Source
+references don't establish exact completion attribution to source files.
+
+** Interactive submission
+
 Enable =agent-shell-queue-ask-steering-mode= in an agent-shell buffer to
 choose between queueing and steering when submitting during a running turn.
 Agents without steering support queue normally.  When adding to a paused or

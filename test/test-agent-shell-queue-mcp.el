@@ -26,10 +26,28 @@
      ,@body))
 
 (ert-deftest asq-mcp-tools-registered-test ()
-  (dolist (tool '(asq_list_items asq_get_item asq_enqueue asq_reenqueue asq_interject
+  (dolist (tool '(asq_list_items asq_get_item asq_enqueue asq_propose asq_reenqueue asq_interject
                   asq_cancel asq_defer asq_finish asq_edit asq_unblock asq_move
                   asq_set_background asq_pause asq_resume))
     (should (map-elt (mcpkit-service-tools agent-shell-queue-mcp-service) (format "%s" tool)))))
+
+(ert-deftest asq-mcp-propose-delegates-without-release-test ()
+  (let ((item (agent-shell-queue-item--make :id "proposal" :status 'blocked.review))
+        received)
+    (cl-letf (((symbol-function 'agent-shell-queue-mcp--ensure-queue) #'ignore)
+              ((symbol-function 'agent-shell-queue-propose)
+               (lambda (&rest arguments) (setq received arguments) item))
+              ((symbol-function 'agent-shell-queue-release-proposal)
+               (lambda (&rest _) (ert-fail "MCP must not release proposals"))))
+      (let ((result (asq-mcp-test--call
+                     'asq_propose '(:prompt "Task" :buffer "shell" :request_id "key"
+                                   :source (:provider "stax" :entry_ids ["entry"])
+                                   :background :json-false))))
+        (should (equal "blocked.review" (plist-get result :status)))
+        (should (equal received '("Task" "shell" "key"
+                                 (:provider "stax" :entry_ids ["entry"]) nil)))))
+    (should-not (map-elt (mcpkit-service-tools agent-shell-queue-mcp-service)
+                        "asq_release"))))
 
 (ert-deftest asq-mcp-list-delegates-selection-test ()
   (let (selection)

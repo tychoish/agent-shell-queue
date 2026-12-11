@@ -12,6 +12,9 @@
 (require 'subr-x)
 (require 'agent-shell-queue-core)
 
+(defvar-local agent-shell-queue--proposal-destination-token nil
+  "Identity of this live buffer for proposal review; never persisted.")
+
 (defun agent-shell-queue-proposal-data (item)
   "Return ITEM's proposal metadata, or nil for ordinary queue work."
   (when-let* ((serialized (agent-shell-queue-item-proposal item)))
@@ -42,6 +45,11 @@
      (prin1-to-string
       (list (agent-shell-queue-item-args item)
             buffer-name
+            (and buffer
+                 (with-current-buffer buffer
+                   (or agent-shell-queue--proposal-destination-token
+                       (setq agent-shell-queue--proposal-destination-token
+                             (agent-shell-queue--gen-id)))))
             (agent-shell-queue-item-directory item)
             (and buffer (buffer-local-value 'default-directory buffer))
             (agent-shell-queue-item-background item)
@@ -130,6 +138,7 @@ This command is intentionally not exposed as an MCP release tool."
   (interactive
    (list (or (and (derived-mode-p 'agent-shell-queue-mode)
                   (tabulated-list-get-id))
+             (bound-and-true-p agent-shell-queue--item-view-id)
              (read-string "Proposal ID: "))))
   (unless (called-interactively-p 'interactive)
     (user-error "Proposal release requires interactive human review"))
@@ -155,7 +164,9 @@ This command is intentionally not exposed as an MCP release tool."
                      (car pair) (plist-get metadata :source)
                      (agent-shell-queue-item-args item)))
       (user-error "Proposal remains held"))
-    (unless (equal revision (agent-shell-queue--proposal-fingerprint item (car pair)))
+    (unless (and (equal pair (agent-shell-queue--item-by-id id))
+                 (eq (agent-shell-queue-item-status item) 'blocked.review)
+                 (equal revision (agent-shell-queue--proposal-fingerprint item (car pair))))
       (user-error "Proposal changed during review; review it again"))
     (setq metadata (plist-put metadata :approved_hash revision))
     (setf (agent-shell-queue-item-proposal item) (json-serialize metadata)

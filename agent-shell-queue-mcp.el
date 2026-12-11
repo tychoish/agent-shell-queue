@@ -27,6 +27,7 @@
 (require 'subr-x)
 (require 'seq)
 (require 'mcpkit)
+(require 'agent-shell-queue-proposals)
 
 (declare-function agent-shell-queue--save "agent-shell-queue-core" ())
 (declare-function agent-shell-queue-item-args "agent-shell-queue-core" (item))
@@ -139,11 +140,34 @@ Return an error plist when ID is unknown, or when BODY signals an error."
               :kind (symbol-name (or (agent-shell-queue-item-kind item) 'prompt))
               :background (if (agent-shell-queue-item-background item) t :json-false)
               :prompt (or (agent-shell-queue-item-args item) "")
+              :proposal (or (agent-shell-queue-proposal-data item) :json-null)
               :response (or (agent-shell-queue-item-response item) "")
               :reenqueued_from (or (agent-shell-queue-item-reenqueued-from item) "")
               :reenqueued_as (vconcat (or (agent-shell-queue-item-reenqueued-as item) []))
               :interjection_prompt (or (agent-shell-queue-item-interjection-prompt item) "")
               :interjection_result (or (agent-shell-queue-item-interjection-result item) ""))))))
+
+(mcpkit-register-tool 'asq_propose 'asq
+  :description "Persist a prompt held for human review. Retries with the same request_id recover the original item; conflicting reuse fails. This never releases or dispatches work. Use asq_enqueue only for already authorized runnable work."
+  :input-schema '(:type "object"
+                  :properties (:prompt (:type "string")
+                               :buffer (:type "string" :description "Explicit live agent-shell buffer")
+                               :request_id (:type "string" :description "Caller-generated durable idempotency key")
+                               :background (:type "boolean")
+                               :source (:type "object"
+                                        :properties (:provider (:type "string")
+                                                     :entry_ids (:type "array" :items (:type "string")))
+                                        :required ["provider" "entry_ids"]))
+                  :required ["prompt" "buffer" "request_id"])
+  (agent-shell-queue-mcp--ensure-queue)
+  (let ((item (agent-shell-queue-propose
+               (plist-get args :prompt) (plist-get args :buffer)
+               (plist-get args :request_id) (plist-get args :source)
+               (eq (plist-get args :background) t))))
+    (list :id (agent-shell-queue-item-id item)
+          :buffer (plist-get args :buffer)
+          :status (symbol-name (agent-shell-queue-item-status item))
+          :proposal (agent-shell-queue-proposal-data item))))
 
 ;; 3. asq_enqueue
 (mcpkit-register-tool 'asq_enqueue 'asq

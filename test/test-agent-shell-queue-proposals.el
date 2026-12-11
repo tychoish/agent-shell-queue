@@ -105,6 +105,76 @@
       (puthash "status" "active" raw)
       (should (cdr (agent-shell-queue--parse-yaml-item raw snapshot))))))
 
+(ert-deftest asq-proposal/cancellation-during-review ()
+  (asq-proposal-test-with-store
+    (let* ((item (agent-shell-queue-propose "Task" (buffer-name shell) "race"))
+           (identity (agent-shell-queue-item-id item)))
+      (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (&rest _) (agent-shell-queue-remove identity) t)))
+        (should-error (agent-shell-queue-release-proposal identity) :type 'user-error)
+        (should (eq 'done (agent-shell-queue-item-status item)))
+        (should (eq 'rejected (agent-shell-queue-item-outcome item)))))))
+
+(ert-deftest asq-proposal/recreated-shell-requires-review ()
+  (asq-proposal-test-with-store
+    (let* ((name (buffer-name shell))
+           (item (agent-shell-queue-propose "Task" name "replacement")))
+      (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+        (agent-shell-queue-release-proposal (agent-shell-queue-item-id item)))
+      (kill-buffer shell)
+      (setq shell (generate-new-buffer name))
+      (with-current-buffer shell
+        (setq major-mode 'agent-shell-mode default-directory directory))
+      (should-error (agent-shell-queue--assert-proposal-released item) :type 'user-error)
+      (should (eq 'blocked.review (agent-shell-queue-item-status item))))))
+
+(ert-deftest asq-proposal/review-change-and-interrupted-dispatch ()
+  (asq-proposal-test-with-store
+    (let* ((item (agent-shell-queue-propose "Task" (buffer-name shell) "recovery"))
+           (identity (agent-shell-queue-item-id item)))
+      (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (&rest _) (agent-shell-queue-edit identity "Changed") t)))
+        (should-error (agent-shell-queue-release-proposal identity) :type 'user-error)
+        (should (eq 'blocked.review (agent-shell-queue-item-status item))))
+      (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+        (agent-shell-queue-release-proposal identity))
+      (setf (agent-shell-queue-item-status item) 'running)
+      (agent-shell-queue--normalize-running-item item)
+      (should (eq 'blocked.review (agent-shell-queue-item-status item)))
+      (should-not (plist-get (agent-shell-queue-proposal-data item) :approved_hash)))))
+
+(ert-deftest asq-proposal/interactive-send-reviews-first ()
+  (asq-proposal-test-with-store
+    (let* ((item (agent-shell-queue-propose "Task" (buffer-name shell) "ui"))
+           (identity (agent-shell-queue-item-id item))
+           reviewed)
+      (with-temp-buffer
+        (setq major-mode 'agent-shell-queue-mode)
+        (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () identity))
+                  ((symbol-function 'call-interactively)
+                   (lambda (command &rest _)
+                     (should (eq command 'agent-shell-queue-release-proposal))
+                     (setq reviewed t)))
+                  ((symbol-function 'agent-shell-queue--send-now)
+                   (lambda (received) (should reviewed) (should (equal identity received))))
+                  ((symbol-function 'agent-shell-queue-buffer-refresh) #'ignore))
+          (agent-shell-queue-buffer-send))))))
+
+(ert-deftest asq-proposal/archive-does-not-replay ()
+  (asq-proposal-test-with-store
+    (let* ((archive (expand-file-name "archive.jsonl" directory))
+           (agent-shell-queue-archive-enabled t)
+           (agent-shell-queue-archive-file-function (lambda () archive))
+           (item (agent-shell-queue-propose "Task" (buffer-name shell) "archive")))
+      (agent-shell-queue--write-archive (buffer-name shell) item)
+      (should-error (agent-shell-queue-load-archive archive) :type 'user-error)
+      (should (= 1 (length (cdar (agent-shell-queue-store-items agent-shell-queue--store)))))
+      (should (eq 'blocked.review (agent-shell-queue-item-status item))))))
+
 (ert-deftest asq-proposal/sqlite-roundtrip ()
   (skip-unless (sqlite-available-p))
   (asq-proposal-test-with-store

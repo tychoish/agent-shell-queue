@@ -553,6 +553,7 @@ ISO-8601 archive timestamp, and runtime (dispatched→completed)."
                (entry (json-serialize
                        (list :id (agent-shell-queue-item-id item)
                              :args (agent-shell-queue-item-args item)
+                             :proposal (or (agent-shell-queue-item-proposal item) :null)
                              :status (symbol-name (agent-shell-queue-item-status item))
                              :background (if (agent-shell-queue-item-background item) t :false)
                              :target buf-name
@@ -744,6 +745,8 @@ when called interactively with a prefix argument, prompts for a file path."
               (unless (string-blank-p line)
                 (condition-case err
                     (let* ((obj (json-parse-string line :object-type 'plist))
+                           (_ (when (stringp (plist-get obj :proposal))
+                                (user-error "Archived proposals require a new request_id")))
                            (item (agent-shell-queue-item--make
                                   :id (agent-shell-queue--gen-id)
                                   :args (or (plist-get obj :args) (plist-get obj :prompt))
