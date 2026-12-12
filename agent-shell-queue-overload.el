@@ -136,6 +136,8 @@ a newly opened capture buffer."
 
 ;;; Core overload operations
 
+(defvar-local agent-shell-queue--previous-busy-submit-function nil)
+
 ;;;###autoload
 (define-minor-mode agent-shell-queue-ask-steering-mode
   "Ask whether to queue or steer when submitting to a busy agent.
@@ -155,8 +157,6 @@ Only agents advertising steering support offer the choice."
                       (cdr agent-shell-queue--previous-busy-submit-function))
         (kill-local-variable 'agent-shell-busy-submit-default-function))
       (kill-local-variable 'agent-shell-queue--previous-busy-submit-function))))
-
-(defvar-local agent-shell-queue--previous-busy-submit-function nil)
 
 (defun agent-shell-queue--ask-busy-submit (prompt)
   "Ask whether to queue PROMPT or steer the current agent."

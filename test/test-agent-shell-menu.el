@@ -11,6 +11,21 @@
 (require 'test-helper)
 (require 'agent-shell-menu)
 
+(ert-deftest agent-shell-menu/execute-command-filters-agent-shell-prefix ()
+  (let ((original-predicate read-extended-command-predicate)
+        called)
+    (cl-letf (((symbol-function 'execute-extended-command)
+               (lambda (&rest _arguments)
+                 (interactive)
+                 (setq called t)
+                 (should (funcall read-extended-command-predicate
+                                  'agent-shell-menu-dispatch (current-buffer)))
+                 (should-not (funcall read-extended-command-predicate
+                                      'other-command (current-buffer))))))
+      (agent-shell-menu-execute-command))
+    (should called)
+    (should (eq read-extended-command-predicate original-predicate))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; agent-shell-menu--block-category
 

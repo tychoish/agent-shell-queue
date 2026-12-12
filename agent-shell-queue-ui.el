@@ -135,7 +135,9 @@ its target.  ORIGIN-BUF is used for context commands; defaults to current
 buffer.  INITIAL-CONTENT is inserted before display if non-nil.
 KIND sets `agent-shell-queue--capture-kind' (defaults to `prompt').
 MODE, when non-nil, is a major-mode function used instead of
-`agent-shell-queue-capture-mode'; \\[agent-shell-queue-capture-confirm] and \\[agent-shell-queue-capture-cancel] are bound in mode map.
+`agent-shell-queue-capture-mode'; the mode map binds
+\\[agent-shell-queue-capture-confirm] and
+\\[agent-shell-queue-capture-cancel].
 Optional DELAY-BEFORE and DELAY-AFTER specify per-task delays in seconds."
   (let* ((bucket-name (if target-buf
                           (buffer-name target-buf)
@@ -514,7 +516,8 @@ BUF may be nil to enqueue to the unassigned bucket."
 ;;;###autoload
 (defun agent-shell-queue-enqueue-shell-eat (buf)
   "Open a shell capture buffer to compose a command for eat BUF.
-The capture buffer is in `sh-mode'.  Confirm with \\[agent-shell-queue-capture-confirm].
+The capture buffer is in `sh-mode'.
+Confirm with \\[agent-shell-queue-capture-confirm].
 BUF may be nil to enqueue to the unassigned bucket."
   (interactive (list (agent-shell-queue--pick-buffer-for-kind 'shell-eat "eat buffer (or unassigned): ")))
   (agent-shell-queue--open-capture buf nil nil 'shell-eat 'sh-mode))

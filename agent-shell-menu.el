@@ -1331,8 +1331,17 @@ Makers whose client fails to build are skipped with a logged message."
    (agent-shell-default-agent-config-makers)))
 
 ;;;###autoload
+(defun agent-shell-menu-execute-command ()
+  "Read and execute an agent-shell command."
+  (interactive)
+  (let ((read-extended-command-predicate
+         (lambda (command _buffer)
+           (string-prefix-p "agent-shell-" (symbol-name command)))))
+    (call-interactively #'execute-extended-command)))
+
+;;;###autoload
 (defun agent-shell-menu-install ()
-  "Install `agent-shell-menu' keybindings and customizations into `agent-shell' and `agent-shell-queue'."
+  "Install menu bindings and customizations for agent-shell and its queue."
   (interactive)
   (setq agent-shell-buffer-name-format #'agent-shell-menu-format-buffer-name)
   (setq agent-shell-agent-configs #'agent-shell-menu-installed-agent-configs)
@@ -1344,7 +1353,7 @@ Makers whose client fails to build are skipped with a logged message."
   (agent-shell-menu-mode-key "/" agent-shell-prompt-queue)
   (agent-shell-menu-mode-key "a" agent-shell-menu-select-action)
   (agent-shell-menu-mode-key "b" agent-shell-switch-buffer)
-  (agent-shell-menu-mode-key "x" execute-extended-agent-shell-command)
+  (agent-shell-menu-mode-key "x" agent-shell-menu-execute-command)
   (agent-shell-menu-mode-key "f" agent-shell-menu-select-collapse)
   (agent-shell-menu-mode-key "c" agent-shell-menu-select-command)
   (agent-shell-menu-mode-key "t" agent-shell-set-session-thought-level)

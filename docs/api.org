@@ -329,14 +329,21 @@ Enqueue and capture operations for the current agent-shell session. Bound to "e"
 
 Return default agent config makers whose executable is available on ~exec-path~. Makers whose client fails to build are skipped with a logged message.
 
-**** [[file:../agent-shell-menu.el::1334][agent-shell-menu-install]] :command:
+**** TODO [[file:../agent-shell-menu.el::1334][agent-shell-menu-execute-command]]
+:PROPERTIES:
+:CUSTOM_ID: agent-shell-menu-execute-command
+:END:
+
+*no docstring*
+
+**** [[file:../agent-shell-menu.el::1343][agent-shell-menu-install]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-menu-install
 :END:
 
 Install ‘agent-shell-menu’ keybindings and customizations into ~agent-shell~ and ‘agent-shell-queue’.
 
-**** [[file:../agent-shell-menu.el::1375][agent-shell-steer]] :command:
+**** [[file:../agent-shell-menu.el::1384][agent-shell-steer]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-steer
 :END:
@@ -357,7 +364,7 @@ Steering a shell awaiting a permission answer asks for confirmation first: no im
 
 While reading, @ completes project files and / completes available agent commands when the agent has reported them.
 
-**** TODO [[file:../agent-shell-menu.el::1378][agent-shell-transient-menu]] :command:
+**** TODO [[file:../agent-shell-menu.el::1387][agent-shell-transient-menu]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-transient-menu
 :END:
@@ -366,21 +373,21 @@ While reading, @ completes project files and / completes available agent command
 
 ** agent-shell-queue
 
-**** [[file:../agent-shell-queue.el::43][agent-shell-display-action]] :variable:
+**** [[file:../agent-shell-queue.el::47][agent-shell-display-action]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-display-action
 :END:
 
 Display action for agent shell buffers. See ~display-buffer~ for the format of display actions.
 
-**** [[file:../agent-shell-queue.el::45][agent-shell-queue-global-managed-settings]] :option:
+**** [[file:../agent-shell-queue.el::49][agent-shell-queue-global-managed-settings]] :option:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-global-managed-settings
 :END:
 
 Alist of (SYMBOL . VALUE) settings managed globally. Applied when [[#agent-shell-queue-global-mode][~agent-shell-queue-global-mode~]] is enabled.
 
-**** [[file:../agent-shell-queue.el::109][agent-shell-queue-global-mode]] :command:
+**** [[file:../agent-shell-queue.el::114][agent-shell-queue-global-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-global-mode
 :END:
@@ -821,7 +828,7 @@ Add a new item for /PROMPT/ to the unassigned bucket. Optional /BACKGROUND/, /DE
 
 : (fn ID)
 
-Remove the item with /ID/ from the queue.  Save. Drops the ‘turn-complete’ subscription for any bucket that becomes empty. Cancels any pending wait timer for the item. Always logs the removed item’s prompt to *Messages*.
+Remove ordinary item /ID/, or reject a proposal and retain its request record.
 
 **** [[file:../agent-shell-queue-core.el::1455][agent-shell-queue-defer]]
 :PROPERTIES:
@@ -1166,6 +1173,13 @@ To check whether the minor mode is enabled in the current buffer, evaluate the v
 
 The mode’s hook is called both when the mode is enabled and when it is disabled.
 
+
+Key             Binding
+
+RET		agent-shell-queue-ready-capture SPC		agent-shell-queue-ready-capture
+
+<remap> <self-insert-command>	agent-shell-queue-ready-capture
+
 *** Prompt Composition And Enqueueing
 
 **** [[file:../agent-shell-queue-ui.el::81][agent-shell-queue-capture-mode-map]] :variable:
@@ -1190,84 +1204,84 @@ C-c M-b		agent-shell-queue-capture-disable-background-task C-c M-f		agent-shell-
 
 In addition to any hooks its parent mode ~markdown-mode~ might have run, this mode runs the hook ~agent-shell-queue-capture-mode-hook~, as the final or penultimate step during initialization.
 
-**** [[file:../agent-shell-queue-ui.el::200][agent-shell-queue-capture-confirm]] :command:
+**** [[file:../agent-shell-queue-ui.el::202][agent-shell-queue-capture-confirm]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-confirm
 :END:
 
 Confirm capture: queue the buffer contents and close.
 
-**** [[file:../agent-shell-queue-ui.el::253][agent-shell-queue-capture-cancel]] :command:
+**** [[file:../agent-shell-queue-ui.el::255][agent-shell-queue-capture-cancel]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-cancel
 :END:
 
 Discard the capture buffer without queuing.
 
-**** [[file:../agent-shell-queue-ui.el::258][agent-shell-queue-capture-save-draft]] :command:
+**** [[file:../agent-shell-queue-ui.el::260][agent-shell-queue-capture-save-draft]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-save-draft
 :END:
 
 Save capture buffer contents as a draft queue item without closing. The item is stored with ‘draft’ status and skipped by dispatch. If a draft was previously saved from this buffer it is updated in place.
 
-**** [[file:../agent-shell-queue-ui.el::284][agent-shell-queue-capture-enable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::286][agent-shell-queue-capture-enable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-enable-background-task
 :END:
 
 Flag this capture for background sub-agent execution.
 
-**** [[file:../agent-shell-queue-ui.el::290][agent-shell-queue-capture-disable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::292][agent-shell-queue-capture-disable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-disable-background-task
 :END:
 
 Clear the background sub-agent flag from this capture.
 
-**** [[file:../agent-shell-queue-ui.el::296][agent-shell-queue-capture-yank-kill]] :command:
+**** [[file:../agent-shell-queue-ui.el::298][agent-shell-queue-capture-yank-kill]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-yank-kill
 :END:
 
 Insert the most recent ~kill-ring~ entry at point.
 
-**** [[file:../agent-shell-queue-ui.el::301][agent-shell-queue-capture-yank-clipboard]] :command:
+**** [[file:../agent-shell-queue-ui.el::303][agent-shell-queue-capture-yank-clipboard]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-yank-clipboard
 :END:
 
 Insert the current clipboard contents at point.
 
-**** [[file:../agent-shell-queue-ui.el::307][agent-shell-queue-capture-insert-thing-at-point]] :command:
+**** [[file:../agent-shell-queue-ui.el::309][agent-shell-queue-capture-insert-thing-at-point]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-insert-thing-at-point
 :END:
 
 Insert the thing at point from the buffer that opened this capture.
 
-**** [[file:../agent-shell-queue-ui.el::319][agent-shell-queue-capture-select-context]] :command:
+**** [[file:../agent-shell-queue-ui.el::321][agent-shell-queue-capture-select-context]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-select-context
 :END:
 
 Select a string from origin buffer context via ACR and insert it.
 
-**** [[file:../agent-shell-queue-ui.el::331][agent-shell-queue-insert-file]] :command:
+**** [[file:../agent-shell-queue-ui.el::333][agent-shell-queue-insert-file]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-insert-file
 :END:
 
 Prompt for a file and insert its contents at point. Works in both capture and edit buffers.
 
-**** [[file:../agent-shell-queue-ui.el::339][agent-shell-queue-insert-buffer]] :command:
+**** [[file:../agent-shell-queue-ui.el::341][agent-shell-queue-insert-buffer]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-insert-buffer
 :END:
 
 Pick a buffer and insert its entire contents at point. Works in both capture and edit buffers.
 
-**** [[file:../agent-shell-queue-ui.el::360][agent-shell-queue-capture]] :command:
+**** [[file:../agent-shell-queue-ui.el::362][agent-shell-queue-capture]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture
 :END:
@@ -1276,7 +1290,7 @@ Pick a buffer and insert its entire contents at point. Works in both capture and
 
 Open a capture buffer targeting /BUF/ (nil add to the unassigned queue). When called interactively from an ~agent-shell~ buffer, targets that buffer. With a prefix argument, opens an unassigned capture instead.
 
-**** [[file:../agent-shell-queue-ui.el::372][agent-shell-queue-enqueue]] :command:
+**** [[file:../agent-shell-queue-ui.el::374][agent-shell-queue-enqueue]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue
 :END:
@@ -1285,7 +1299,7 @@ Open a capture buffer targeting /BUF/ (nil add to the unassigned queue). When ca
 
 Queue /PROMPT/ for /BUF/, optionally flagged for /BACKGROUND/ execution. Send immediately if /BUF/ is idle and no /DELAY-BEFORE/ is set, otherwise store in the queue.  When called interactively, opens a capture buffer for composing the prompt.  Optional /DELAY-BEFORE/ and /DELAY-AFTER/ specify pre-dispatch and post-completion delays in seconds.
 
-**** [[file:../agent-shell-queue-ui.el::399][agent-shell-queue-enqueue-clear]] :command:
+**** [[file:../agent-shell-queue-ui.el::401][agent-shell-queue-enqueue-clear]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-clear
 :END:
@@ -1294,21 +1308,21 @@ Queue /PROMPT/ for /BUF/, optionally flagged for /BACKGROUND/ execution. Send im
 
 Enqueue a clear command for /BUF/. Uses the resolved clear command for /BUF/ as the prompt.
 
-**** [[file:../agent-shell-queue-ui.el::408][agent-shell-queue-capture-unassigned]] :command:
+**** [[file:../agent-shell-queue-ui.el::410][agent-shell-queue-capture-unassigned]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-unassigned
 :END:
 
 Open a capture buffer to compose a prompt for the unassigned queue. Unassigned items display in blue and can later be assigned to a shell via key t.
 
-**** [[file:../agent-shell-queue-ui.el::414][agent-shell-queue-buffer-capture-after]] :command:
+**** [[file:../agent-shell-queue-ui.el::416][agent-shell-queue-buffer-capture-after]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-capture-after
 :END:
 
 Open a capture buffer for an item to be inserted after the item at point. The confirmed item is spliced into the queue immediately after the current row, rather than appended to the end.
 
-**** [[file:../agent-shell-queue-ui.el::430][agent-shell-queue-capture-from-region]] :command:
+**** [[file:../agent-shell-queue-ui.el::432][agent-shell-queue-capture-from-region]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-from-region
 :END:
@@ -1317,7 +1331,7 @@ Open a capture buffer for an item to be inserted after the item at point. The co
 
 Open a capture buffer pre-seeded with the active region text. When no region is active, opens an empty capture.  /BUF/ is the target ~agent-shell~ buffer; nil adds to the unassigned queue.
 
-**** [[file:../agent-shell-queue-ui.el::445][agent-shell-queue-capture-from-context]] :command:
+**** [[file:../agent-shell-queue-ui.el::447][agent-shell-queue-capture-from-context]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-from-context
 :END:
@@ -1326,7 +1340,7 @@ Open a capture buffer pre-seeded with the active region text. When no region is 
 
 Open a capture buffer pre-seeded with a string selected from context. Candidates include ~thing-at-point~, active region, current line, and kill ring.  /BUF/ is the target buffer; nil for unassigned queue.
 
-**** [[file:../agent-shell-queue-ui.el::462][agent-shell-queue-capture-from-clipboard]] :command:
+**** [[file:../agent-shell-queue-ui.el::464][agent-shell-queue-capture-from-clipboard]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-capture-from-clipboard
 :END:
@@ -1335,7 +1349,7 @@ Open a capture buffer pre-seeded with a string selected from context. Candidates
 
 Open a capture buffer pre-seeded with the current clipboard contents. /BUF/ is the target ~agent-shell~ buffer; nil adds to the unassigned queue.
 
-**** [[file:../agent-shell-queue-ui.el::476][agent-shell-queue-enqueue-directory]] :command:
+**** [[file:../agent-shell-queue-ui.el::478][agent-shell-queue-enqueue-directory]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-directory
 :END:
@@ -1344,7 +1358,7 @@ Open a capture buffer pre-seeded with the current clipboard contents. /BUF/ is t
 
 Open a capture buffer for directory queue /DIR/.
 
-**** [[file:../agent-shell-queue-ui.el::483][agent-shell-queue-enqueue-emacs]] :command:
+**** [[file:../agent-shell-queue-ui.el::485][agent-shell-queue-enqueue-emacs]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-emacs
 :END:
@@ -1353,7 +1367,7 @@ Open a capture buffer for directory queue /DIR/.
 
 Open an Emacs Lisp capture buffer to compose a form for /BUF/’s queue. The capture buffer is in ~emacs-lisp-mode~. Confirm with M-x agent-shell-queue-capture-confirm, cancel with M-x agent-shell-queue-capture-cancel.  When dispatched, evaluated via ~eval~; errors are reported as messages and the item is marked done. /BUF/ may be nil to enqueue to the unassigned bucket.
 
-**** [[file:../agent-shell-queue-ui.el::496][agent-shell-queue-enqueue-emacs-command]] :command:
+**** [[file:../agent-shell-queue-ui.el::498][agent-shell-queue-enqueue-emacs-command]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-emacs-command
 :END:
@@ -1362,7 +1376,7 @@ Open an Emacs Lisp capture buffer to compose a form for /BUF/’s queue. The cap
 
 Enqueue an interactive /COMMAND/ to run in Emacs for /BUF/’s queue. /COMMAND/ is selected via ~read-command~ (completing-read over all commands). When dispatched, the command is invoked with ~call-interactively~. /BUF/ may be nil to enqueue to the unassigned bucket.
 
-**** [[file:../agent-shell-queue-ui.el::507][agent-shell-queue-enqueue-shell-eshell]] :command:
+**** [[file:../agent-shell-queue-ui.el::509][agent-shell-queue-enqueue-shell-eshell]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-shell-eshell
 :END:
@@ -1371,7 +1385,7 @@ Enqueue an interactive /COMMAND/ to run in Emacs for /BUF/’s queue. /COMMAND/ 
 
 Open a shell capture buffer to compose a command for eshell /BUF/. The buffer is in ~sh-mode~.  Confirm with M-x agent-shell-queue-capture-confirm. /BUF/ may be nil to enqueue to the unassigned bucket.
 
-**** [[file:../agent-shell-queue-ui.el::515][agent-shell-queue-enqueue-shell-eat]] :command:
+**** [[file:../agent-shell-queue-ui.el::517][agent-shell-queue-enqueue-shell-eat]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-shell-eat
 :END:
@@ -1382,42 +1396,42 @@ Open a shell capture buffer to compose a command for eat /BUF/. The capture buff
 
 *** Queue Buffer And Navigation
 
-**** [[file:../agent-shell-queue-ui.el::599][agent-shell-queue-buffer-open]] :command:
+**** [[file:../agent-shell-queue-ui.el::602][agent-shell-queue-buffer-open]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-open
 :END:
 
 Open (or refresh) the *agent-shell-queue* buffer.
 
-**** [[file:../agent-shell-queue-ui.el::605][agent-shell-queue-buffer-switch]] :command:
+**** [[file:../agent-shell-queue-ui.el::608][agent-shell-queue-buffer-switch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-switch
 :END:
 
 Switch to the *agent-shell-queue* buffer in the current window.
 
-**** [[file:../agent-shell-queue-ui.el::663][agent-shell-queue-set-scope]] :command:
+**** [[file:../agent-shell-queue-ui.el::666][agent-shell-queue-set-scope]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-set-scope
 :END:
 
 Narrow the queue buffer view: choose global, a directory, or a specific buffer.
 
-**** [[file:../agent-shell-queue-ui.el::697][agent-shell-queue-scope-global]] :command:
+**** [[file:../agent-shell-queue-ui.el::700][agent-shell-queue-scope-global]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-scope-global
 :END:
 
 Reset the queue buffer to the global scope (show all items).
 
-**** [[file:../agent-shell-queue-ui.el::708][agent-shell-queue-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::711][agent-shell-queue-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-mode][~agent-shell-queue-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::796][agent-shell-queue-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::799][agent-shell-queue-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-mode
 :END:
@@ -1443,182 +1457,182 @@ C-c j /		agent-shell-queue-capture C-c j a		agent-shell-menu-select-action C-c j
 
 C-c j s b	agent-shell-menu-send-buffer C-c j s d	agent-shell-send-dwim C-c j s f	agent-shell-send-file C-c j s p	agent-shell-menu-send-file C-c j s r	agent-shell-send-region C-c j s s	agent-shell-send-region-to C-c j s t	agent-shell-send-file-to C-c j s y	agent-shell-yank-dwim
 
-**** [[file:../agent-shell-queue-ui.el::962][agent-shell-queue-buffer-refresh]] :command:
+**** [[file:../agent-shell-queue-ui.el::965][agent-shell-queue-buffer-refresh]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-refresh
 :END:
 
-Rebuild the tabulated list from current queue state. When invoked outside [[#agent-shell-queue-mode][~agent-shell-queue-mode~]], safely redirects to the ‘*agent-shell-queue*’ buffer if live and in queue mode, preventing accidental corruption of other buffers.
+Rebuild the tabulated list from current queue state. When invoked outside [[#agent-shell-queue-mode][~agent-shell-queue-mode~]], redirect to the first live queue display, including a renamed or cloned view.
 
-**** [[file:../agent-shell-queue-ui.el::1082][agent-shell-queue-next-item]] :command:
+**** [[file:../agent-shell-queue-ui.el::1085][agent-shell-queue-next-item]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-next-item
 :END:
 
 Move point to the first line of the next queue item.
 
-**** [[file:../agent-shell-queue-ui.el::1093][agent-shell-queue-prev-item]] :command:
+**** [[file:../agent-shell-queue-ui.el::1096][agent-shell-queue-prev-item]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-prev-item
 :END:
 
 Move point to the first line of the previous queue item.
 
-**** [[file:../agent-shell-queue-ui.el::1118][agent-shell-queue-buffer-jump-to-next]] :command:
+**** [[file:../agent-shell-queue-ui.el::1121][agent-shell-queue-buffer-jump-to-next]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-jump-to-next
 :END:
 
 Move point to the next item that will be dispatched.
 
-**** [[file:../agent-shell-queue-ui.el::1138][agent-shell-queue-buffer-pause]] :command:
+**** [[file:../agent-shell-queue-ui.el::1141][agent-shell-queue-buffer-pause]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-pause
 :END:
 
 Pause the item at point — suspend it from auto-dispatch without removing it.
 
-**** [[file:../agent-shell-queue-ui.el::1148][agent-shell-queue-buffer-schedule]] :command:
+**** [[file:../agent-shell-queue-ui.el::1151][agent-shell-queue-buffer-schedule]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-schedule
 :END:
 
 Schedule the paused item at point — resume it for auto-dispatch. For blocked.task items, cascades active to subsequent blocked.dep items. Draft items are promoted directly to active without cascade.
 
-**** [[file:../agent-shell-queue-ui.el::1170][agent-shell-queue-buffer-unblock]] :command:
+**** [[file:../agent-shell-queue-ui.el::1173][agent-shell-queue-buffer-unblock]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-unblock
 :END:
 
 Unblock the item at point (blocked.task → active with cascade).
 
-**** [[file:../agent-shell-queue-ui.el::1182][agent-shell-queue-item-view-unblock]] :command:
+**** [[file:../agent-shell-queue-ui.el::1185][agent-shell-queue-item-view-unblock]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-unblock
 :END:
 
 Unblock the displayed item.
 
-**** [[file:../agent-shell-queue-ui.el::1194][agent-shell-queue-buffer-remove]] :command:
+**** [[file:../agent-shell-queue-ui.el::1197][agent-shell-queue-buffer-remove]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-remove
 :END:
 
 Remove the item at point from the queue, with confirmation.
 
-**** [[file:../agent-shell-queue-ui.el::1205][agent-shell-queue-buffer-send]] :command:
+**** [[file:../agent-shell-queue-ui.el::1208][agent-shell-queue-buffer-send]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-send
 :END:
 
 Send the item at point to its target buffer now. When another task is already running for the same session, behavior adapts based on the item’s current status — see ~agent-shell-queue--send-now~.
 
-**** [[file:../agent-shell-queue-ui.el::1223][agent-shell-queue-buffer-untrack-running]] :command:
+**** [[file:../agent-shell-queue-ui.el::1226][agent-shell-queue-buffer-untrack-running]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-untrack-running
 :END:
 
 Remove the running item at point from queue tracking without aborting it.
 
-**** [[file:../agent-shell-queue-ui.el::1230][agent-shell-queue-item-view-untrack-running]] :command:
+**** [[file:../agent-shell-queue-ui.el::1233][agent-shell-queue-item-view-untrack-running]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-untrack-running
 :END:
 
 Remove the displayed running item from queue tracking without aborting it.
 
-**** [[file:../agent-shell-queue-ui.el::1238][agent-shell-queue-buffer-enqueue-running-copy]] :command:
+**** [[file:../agent-shell-queue-ui.el::1241][agent-shell-queue-buffer-enqueue-running-copy]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-enqueue-running-copy
 :END:
 
 Append a copy of the running item at point to the end of its queue.
 
-**** [[file:../agent-shell-queue-ui.el::1245][agent-shell-queue-item-view-enqueue-running-copy]] :command:
+**** [[file:../agent-shell-queue-ui.el::1248][agent-shell-queue-item-view-enqueue-running-copy]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-enqueue-running-copy
 :END:
 
 Append a copy of the displayed running item to the end of its queue.
 
-**** [[file:../agent-shell-queue-ui.el::1253][agent-shell-queue-buffer-reenqueue]] :command:
+**** [[file:../agent-shell-queue-ui.el::1256][agent-shell-queue-buffer-reenqueue]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-reenqueue
 :END:
 
 Re-enqueue the done or aborted item at point as a new active item.
 
-**** [[file:../agent-shell-queue-ui.el::1262][agent-shell-queue-show-buffer-column]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1265][agent-shell-queue-show-buffer-column]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-show-buffer-column
 :END:
 
 Show the Buffer column in the queue buffer. Toggle with [[#agent-shell-queue-toggle-buffer-column][~agent-shell-queue-toggle-buffer-column~]] (db in the menu).
 
-**** [[file:../agent-shell-queue-ui.el::1266][agent-shell-queue-show-ordinal-column]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1269][agent-shell-queue-show-ordinal-column]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-show-ordinal-column
 :END:
 
 Show the ordinal (#) column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1269][agent-shell-queue-show-age-column]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1272][agent-shell-queue-show-age-column]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-show-age-column
 :END:
 
 Show the Age column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1272][agent-shell-queue-show-kind-column]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1275][agent-shell-queue-show-kind-column]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-show-kind-column
 :END:
 
 Show the Kind column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1275][agent-shell-queue-multiline-format]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1278][agent-shell-queue-multiline-format]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-multiline-format
 :END:
 
 Display prompt on a second line with a separator between items. When non-nil, ‘<down>’ and ‘<up>’ move by item rather than by line.
 
-**** [[file:../agent-shell-queue-ui.el::1279][agent-shell-queue-toggle-buffer-column]] :command:
+**** [[file:../agent-shell-queue-ui.el::1282][agent-shell-queue-toggle-buffer-column]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-buffer-column
 :END:
 
 Toggle visibility of the Buffer column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1289][agent-shell-queue-toggle-ordinal-column]] :command:
+**** [[file:../agent-shell-queue-ui.el::1292][agent-shell-queue-toggle-ordinal-column]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-ordinal-column
 :END:
 
 Toggle visibility of the ordinal (#) column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1299][agent-shell-queue-toggle-age-column]] :command:
+**** [[file:../agent-shell-queue-ui.el::1302][agent-shell-queue-toggle-age-column]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-age-column
 :END:
 
 Toggle visibility of the Age column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1309][agent-shell-queue-toggle-kind-column]] :command:
+**** [[file:../agent-shell-queue-ui.el::1312][agent-shell-queue-toggle-kind-column]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-kind-column
 :END:
 
 Toggle visibility of the Kind column in the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1317][agent-shell-queue-toggle-multiline-format]] :command:
+**** [[file:../agent-shell-queue-ui.el::1320][agent-shell-queue-toggle-multiline-format]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-multiline-format
 :END:
 
 Toggle multi-line display format for the queue buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1327][agent-shell-queue-select-columns]] :command:
+**** [[file:../agent-shell-queue-ui.el::1330][agent-shell-queue-select-columns]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-select-columns
 :END:
@@ -1627,14 +1641,14 @@ Pick column display options via ~annotated-completing-read~. Offers bulk presets
 
 *** Item View And Raw Inspection
 
-**** [[file:../agent-shell-queue-ui.el::1575][agent-shell-queue-item-view-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1578][agent-shell-queue-item-view-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-item-view-mode][~agent-shell-queue-item-view-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::1579][agent-shell-queue-item-view-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::1582][agent-shell-queue-item-view-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-mode
 :END:
@@ -1660,140 +1674,140 @@ d t		agent-shell-queue-item-view-send
 
 t b d		agent-shell-queue-item-view-disable-background-task t b e		agent-shell-queue-item-view-enable-background-task
 
-**** [[file:../agent-shell-queue-ui.el::1660][agent-shell-queue-buffer-view-item]] :command:
+**** [[file:../agent-shell-queue-ui.el::1663][agent-shell-queue-buffer-view-item]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-view-item
 :END:
 
 Open an item-view window below showing the item at point.
 
-**** [[file:../agent-shell-queue-ui.el::1680][agent-shell-queue-find-item-command]] :command:
+**** [[file:../agent-shell-queue-ui.el::1683][agent-shell-queue-find-item-command]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-find-item-command
 :END:
 
 Interactively pick any queue item and display it in the item-view buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1698][agent-shell-queue-item-view-refresh]] :command:
+**** [[file:../agent-shell-queue-ui.el::1701][agent-shell-queue-item-view-refresh]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-refresh
 :END:
 
 Refresh the content of the current item-view buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1709][agent-shell-queue-item-view-send]] :command:
+**** [[file:../agent-shell-queue-ui.el::1712][agent-shell-queue-item-view-send]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-send
 :END:
 
 Send the displayed item to its target buffer now. When another task is already running for the same session, behavior adapts based on the item’s current status — see ~agent-shell-queue--send-now~.
 
-**** [[file:../agent-shell-queue-ui.el::1724][agent-shell-queue-item-view-remove]] :command:
+**** [[file:../agent-shell-queue-ui.el::1727][agent-shell-queue-item-view-remove]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-remove
 :END:
 
 Remove the displayed item from the queue, with confirmation.
 
-**** [[file:../agent-shell-queue-ui.el::1736][agent-shell-queue-item-view-pause]] :command:
+**** [[file:../agent-shell-queue-ui.el::1739][agent-shell-queue-item-view-pause]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-pause
 :END:
 
 Pause the displayed item — suspend it from auto-dispatch.
 
-**** [[file:../agent-shell-queue-ui.el::1747][agent-shell-queue-item-view-schedule]] :command:
+**** [[file:../agent-shell-queue-ui.el::1750][agent-shell-queue-item-view-schedule]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-schedule
 :END:
 
 Schedule the displayed item — resume it for auto-dispatch.
 
-**** [[file:../agent-shell-queue-ui.el::1768][agent-shell-queue-item-view-reenqueue]] :command:
+**** [[file:../agent-shell-queue-ui.el::1771][agent-shell-queue-item-view-reenqueue]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-reenqueue
 :END:
 
 Re-enqueue the displayed done or aborted item as a new active item.
 
-**** [[file:../agent-shell-queue-ui.el::1778][agent-shell-queue-item-view-archive]] :command:
+**** [[file:../agent-shell-queue-ui.el::1781][agent-shell-queue-item-view-archive]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-archive
 :END:
 
 Archive the displayed item and close the view. Archiving must be enabled via [[#agent-shell-queue-archive-enabled][~agent-shell-queue-archive-enabled~]].
 
-**** [[file:../agent-shell-queue-ui.el::1794][agent-shell-queue-item-view-enable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::1797][agent-shell-queue-item-view-enable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-enable-background-task
 :END:
 
 Flag the displayed item for background sub-agent execution.
 
-**** [[file:../agent-shell-queue-ui.el::1804][agent-shell-queue-item-view-disable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::1807][agent-shell-queue-item-view-disable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-disable-background-task
 :END:
 
 Clear the background sub-agent flag from the displayed item.
 
-**** [[file:../agent-shell-queue-ui.el::1814][agent-shell-queue-item-view-move-up]] :command:
+**** [[file:../agent-shell-queue-ui.el::1817][agent-shell-queue-item-view-move-up]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-move-up
 :END:
 
 Move the displayed item one position earlier in its queue.
 
-**** [[file:../agent-shell-queue-ui.el::1824][agent-shell-queue-item-view-move-down]] :command:
+**** [[file:../agent-shell-queue-ui.el::1827][agent-shell-queue-item-view-move-down]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-move-down
 :END:
 
 Move the displayed item one position later in its queue.
 
-**** [[file:../agent-shell-queue-ui.el::1834][agent-shell-queue-item-view-assign]] :command:
+**** [[file:../agent-shell-queue-ui.el::1837][agent-shell-queue-item-view-assign]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-assign
 :END:
 
 Assign the displayed item to a different ~agent-shell~ buffer.
 
-**** [[file:../agent-shell-queue-ui.el::1889][agent-shell-queue-item-view-reassign-detached]] :command:
+**** [[file:../agent-shell-queue-ui.el::1892][agent-shell-queue-item-view-reassign-detached]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-reassign-detached
 :END:
 
 Assign this detached item to an active or newly created shell.
 
-**** [[file:../agent-shell-queue-ui.el::1900][agent-shell-queue-item-view-reassign-bucket-detached]] :command:
+**** [[file:../agent-shell-queue-ui.el::1903][agent-shell-queue-item-view-reassign-bucket-detached]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-reassign-bucket-detached
 :END:
 
 Assign all items in the same dead bucket to an active or new shell.
 
-**** [[file:../agent-shell-queue-ui.el::1919][agent-shell-queue-item-view-reassign-all-detached]] :command:
+**** [[file:../agent-shell-queue-ui.el::1922][agent-shell-queue-item-view-reassign-all-detached]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-reassign-all-detached
 :END:
 
 Assign all detached items across all buckets to an active or new shell.
 
-**** [[file:../agent-shell-queue-ui.el::1937][agent-shell-queue-item-view-edit]] :command:
+**** [[file:../agent-shell-queue-ui.el::1940][agent-shell-queue-item-view-edit]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-edit
 :END:
 
 Open the edit buffer for the displayed item.
 
-**** [[file:../agent-shell-queue-ui.el::1961][agent-shell-queue-inspect-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::1964][agent-shell-queue-inspect-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-inspect-mode][~agent-shell-queue-inspect-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::1971][agent-shell-queue-inspect-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::1974][agent-shell-queue-inspect-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-mode
 :END:
@@ -1812,154 +1826,159 @@ To check whether the minor mode is enabled in the current buffer, evaluate the v
 
 The mode’s hook is called both when the mode is enabled and when it is disabled.
 
-**** [[file:../agent-shell-queue-ui.el::1981][agent-shell-queue-inspect-refresh]] :command:
+
+Key             Binding
+
+g		agent-shell-queue-inspect-refresh j		agent-shell-queue-inspect-as-json p		agent-shell-queue-inspect-as-plist q		quit-window y		agent-shell-queue-inspect-as-yaml
+
+**** [[file:../agent-shell-queue-ui.el::1984][agent-shell-queue-inspect-refresh]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-refresh
 :END:
 
 Refresh the current inspect buffer from live queue state.
 
-**** [[file:../agent-shell-queue-ui.el::2015][agent-shell-queue-inspect-as-plist]] :command:
+**** [[file:../agent-shell-queue-ui.el::2018][agent-shell-queue-inspect-as-plist]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-as-plist
 :END:
 
 Show the current inspect item as a plist.
 
-**** [[file:../agent-shell-queue-ui.el::2020][agent-shell-queue-inspect-as-json]] :command:
+**** [[file:../agent-shell-queue-ui.el::2023][agent-shell-queue-inspect-as-json]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-as-json
 :END:
 
 Show the current inspect item as JSON.
 
-**** [[file:../agent-shell-queue-ui.el::2025][agent-shell-queue-inspect-as-yaml]] :command:
+**** [[file:../agent-shell-queue-ui.el::2028][agent-shell-queue-inspect-as-yaml]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-inspect-as-yaml
 :END:
 
 Show the current inspect item as YAML.
 
-**** [[file:../agent-shell-queue-ui.el::2071][agent-shell-queue-buffer-inspect-item]] :command:
+**** [[file:../agent-shell-queue-ui.el::2074][agent-shell-queue-buffer-inspect-item]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-inspect-item
 :END:
 
 Open a read-only raw-serialization view of the queue item at point. Prompts for the serialization format (p=plist j=json y=yaml in the buffer).
 
-**** [[file:../agent-shell-queue-ui.el::2082][agent-shell-queue-item-view-inspect]] :command:
+**** [[file:../agent-shell-queue-ui.el::2085][agent-shell-queue-item-view-inspect]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-inspect
 :END:
 
 Open a raw-serialization view of the item shown in this buffer. Prompts for the serialization format (p=plist j=json y=yaml in the buffer).
 
-**** [[file:../agent-shell-queue-ui.el::2091][agent-shell-queue-buffer-abort]] :command:
+**** [[file:../agent-shell-queue-ui.el::2094][agent-shell-queue-buffer-abort]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-abort
 :END:
 
 Interrupt the running item at point and mark it as aborted. Pauses the session queue — call [[#agent-shell-queue-session-resume][~agent-shell-queue-session-resume~]] to restart.
 
-**** [[file:../agent-shell-queue-ui.el::2101][agent-shell-queue-item-view-abort]] :command:
+**** [[file:../agent-shell-queue-ui.el::2104][agent-shell-queue-item-view-abort]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-abort
 :END:
 
 Interrupt the running displayed item and mark it as aborted. Pauses the session queue — call [[#agent-shell-queue-session-resume][~agent-shell-queue-session-resume~]] to restart.
 
-**** [[file:../agent-shell-queue-ui.el::2204][agent-shell-queue-item-destructive-menu]] :command:
+**** [[file:../agent-shell-queue-ui.el::2207][agent-shell-queue-item-destructive-menu]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-destructive-menu
 :END:
 
 Destructive actions for the item shown in the current item-view buffer.
 
-**** [[file:../agent-shell-queue-ui.el::2216][agent-shell-queue-item-view-actions]] :command:
+**** [[file:../agent-shell-queue-ui.el::2219][agent-shell-queue-item-view-actions]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-actions
 :END:
 
 Show available item-view actions via ~annotated-completing-read~.
 
-**** [[file:../agent-shell-queue-ui.el::2266][agent-shell-queue-buffer-move-up]] :command:
+**** [[file:../agent-shell-queue-ui.el::2269][agent-shell-queue-buffer-move-up]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-move-up
 :END:
 
 Move the item at point one position earlier.
 
-**** [[file:../agent-shell-queue-ui.el::2275][agent-shell-queue-buffer-move-down]] :command:
+**** [[file:../agent-shell-queue-ui.el::2278][agent-shell-queue-buffer-move-down]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-move-down
 :END:
 
 Move the item at point one position later.
 
-**** [[file:../agent-shell-queue-ui.el::2284][agent-shell-queue-buffer-enable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::2287][agent-shell-queue-buffer-enable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-enable-background-task
 :END:
 
 Flag the item at point for background sub-agent execution.
 
-**** [[file:../agent-shell-queue-ui.el::2293][agent-shell-queue-buffer-disable-background-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::2296][agent-shell-queue-buffer-disable-background-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-disable-background-task
 :END:
 
 Clear the background sub-agent flag from the item at point.
 
-**** [[file:../agent-shell-queue-ui.el::2302][agent-shell-queue-buffer-assign]] :command:
+**** [[file:../agent-shell-queue-ui.el::2305][agent-shell-queue-buffer-assign]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-assign
 :END:
 
 Assign the item at point to a compatible buffer or unassigned. Candidate buffers are filtered by the item’s kind via the type registry. Offers nil/unassigned as an option for deferred assignment.
 
-**** [[file:../agent-shell-queue-ui.el::2342][agent-shell-queue-buffer-context-menu]] :command:
+**** [[file:../agent-shell-queue-ui.el::2345][agent-shell-queue-buffer-context-menu]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-context-menu
 :END:
 
 Offer context-sensitive actions for the item at point via ~completing-read~.
 
-**** [[file:../agent-shell-queue-ui.el::2392][agent-shell-queue-buffer-toggle-only-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::2395][agent-shell-queue-buffer-toggle-only-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-toggle-only-mode
 :END:
 
 Toggle queue-only mode in the shell buffer for the item at point. Done and aborted items cannot be attached to a shell — re-enqueue them first. When the shell buffer is dead, picks a live replacement via ~completing-read~.
 
-**** [[file:../agent-shell-queue-ui.el::2412][agent-shell-queue-intercept-p]]
+**** [[file:../agent-shell-queue-ui.el::2415][agent-shell-queue-intercept-p]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-intercept-p
 :END:
 
 Return non-nil when queue-intercept mode is active in the current shell buffer.
 
-**** [[file:../agent-shell-queue-ui.el::2418][agent-shell-queue-input-mode-value]]
+**** [[file:../agent-shell-queue-ui.el::2421][agent-shell-queue-input-mode-value]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-input-mode-value
 :END:
 
 Return [[#agent-shell-queue-input-mode][~agent-shell-queue-input-mode~]] for current shell buffer or default.
 
-**** [[file:../agent-shell-queue-ui.el::2424][agent-shell-queue-only-enable]] :command:
+**** [[file:../agent-shell-queue-ui.el::2427][agent-shell-queue-only-enable]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-enable
 :END:
 
 Enable queue-only input mode in current shell buffer.
 
-**** [[file:../agent-shell-queue-ui.el::2429][agent-shell-queue-only-p]]
+**** [[file:../agent-shell-queue-ui.el::2432][agent-shell-queue-only-p]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-p
 :END:
 
 Return non-nil when queue-only mode is active in the current shell buffer.
 
-**** [[file:../agent-shell-queue-ui.el::2435][agent-shell-queue-only-disable-in-buffer]] :command:
+**** [[file:../agent-shell-queue-ui.el::2438][agent-shell-queue-only-disable-in-buffer]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-disable-in-buffer
 :END:
@@ -1968,35 +1987,35 @@ Return non-nil when queue-only mode is active in the current shell buffer.
 
 Disable queue-only input mode in /BUF/ (defaults to current buffer).
 
-**** [[file:../agent-shell-queue-ui.el::2444][agent-shell-queue-only-disable]] :command:
+**** [[file:../agent-shell-queue-ui.el::2447][agent-shell-queue-only-disable]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-disable
 :END:
 
 Disable queue-only input mode in current shell buffer.
 
-**** [[file:../agent-shell-queue-ui.el::2449][agent-shell-queue-only-disable-all]] :command:
+**** [[file:../agent-shell-queue-ui.el::2452][agent-shell-queue-only-disable-all]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-disable-all
 :END:
 
 Disable queue-only input mode across all ~agent-shell~ buffers.
 
-**** [[file:../agent-shell-queue-ui.el::2459][agent-shell-queue-buffer-open-shell]] :command:
+**** [[file:../agent-shell-queue-ui.el::2462][agent-shell-queue-buffer-open-shell]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-open-shell
 :END:
 
 Switch to the shell buffer for the item at point. If the buffer is not live and the item’s executor provides a create function, offer to create a new buffer of the same type.
 
-**** [[file:../agent-shell-queue-ui.el::2479][agent-shell-queue-item-view-open-shell]] :command:
+**** [[file:../agent-shell-queue-ui.el::2482][agent-shell-queue-item-view-open-shell]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-open-shell
 :END:
 
 Switch to the shell buffer for the item shown in this view. If the buffer is not live and the item’s executor provides a create function, offer to create a new buffer of the same type.
 
-**** [[file:../agent-shell-queue-ui.el::2497][agent-shell-queue-destructive-menu]] :command:
+**** [[file:../agent-shell-queue-ui.el::2500][agent-shell-queue-destructive-menu]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-destructive-menu
 :END:
@@ -2005,7 +2024,7 @@ This function has :before advice: ~agent-shell-queue-destructive-menu@guard-queu
 
 (fn)
 
-**** [[file:../agent-shell-queue-ui.el::2514][agent-shell-queue-dispatch]] :command:
+**** [[file:../agent-shell-queue-ui.el::2517][agent-shell-queue-dispatch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-dispatch
 :END:
@@ -2014,28 +2033,28 @@ This function has :before advice: ~agent-shell-queue-dispatch@guard-queue-buffer
 
 (fn)
 
-**** [[file:../agent-shell-queue-ui.el::2640][agent-shell-queue-enqueue-dispatch]] :command:
+**** [[file:../agent-shell-queue-ui.el::2643][agent-shell-queue-enqueue-dispatch]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enqueue-dispatch
 :END:
 
 Choose kind and target buffer via ACR, then collect input. Choices are built from the item-type registry.  nil/unassigned is always offered as a target so items can be deferred for later assignment.
 
-**** [[file:../agent-shell-queue-ui.el::2715][agent-shell-queue-export]] :command:
+**** [[file:../agent-shell-queue-ui.el::2718][agent-shell-queue-export]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-export
 :END:
 
 Export items in the current scope to a read-only YAML buffer. Multi-line prompt/response fields are formatted as literal block scalars.
 
-**** [[file:../agent-shell-queue-ui.el::2759][agent-shell-queue-edit-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::2762][agent-shell-queue-edit-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-edit-mode][~agent-shell-queue-edit-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::2769][agent-shell-queue-edit-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::2772][agent-shell-queue-edit-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-mode
 :END:
@@ -2053,7 +2072,7 @@ C-c C-c		agent-shell-queue-edit-confirm C-c C-f		agent-shell-queue-insert-file C
 
 C-c M-f		agent-shell-queue-insert-buffer
 
-**** [[file:../agent-shell-queue-ui.el::2812][agent-shell-queue-edit-task]] :command:
+**** [[file:../agent-shell-queue-ui.el::2815][agent-shell-queue-edit-task]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-task
 :END:
@@ -2062,35 +2081,35 @@ C-c M-f		agent-shell-queue-insert-buffer
 
 Edit a queued item’s prompt. In [[#agent-shell-queue-mode][~agent-shell-queue-mode~]] without /SELECT/ (prefix argument): edit the item at point immediately.  With /SELECT/, or when point carries no item, or when called from outside [[#agent-shell-queue-mode][~agent-shell-queue-mode~]]: select via ~annotated-completing-read~. Candidates include all non-done, non-running items across all buffers.
 
-**** [[file:../agent-shell-queue-ui.el::2862][agent-shell-queue-edit-save-and-flush]] :command:
+**** [[file:../agent-shell-queue-ui.el::2865][agent-shell-queue-edit-save-and-flush]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-save-and-flush
 :END:
 
 Save the edited prompt, close the popup, and flush the queue to disk.
 
-**** [[file:../agent-shell-queue-ui.el::2869][agent-shell-queue-edit-confirm]] :command:
+**** [[file:../agent-shell-queue-ui.el::2872][agent-shell-queue-edit-confirm]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-confirm
 :END:
 
 Save the edited prompt and close the popup.
 
-**** [[file:../agent-shell-queue-ui.el::2881][agent-shell-queue-edit-cancel]] :command:
+**** [[file:../agent-shell-queue-ui.el::2884][agent-shell-queue-edit-cancel]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-edit-cancel
 :END:
 
 Discard edits and close the popup.
 
-**** [[file:../agent-shell-queue-ui.el::2890][agent-shell-queue-raw-edit-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::2893][agent-shell-queue-raw-edit-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-raw-edit-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-raw-edit-mode][~agent-shell-queue-raw-edit-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::2897][agent-shell-queue-raw-edit-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::2900][agent-shell-queue-raw-edit-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-raw-edit-mode
 :END:
@@ -2103,28 +2122,28 @@ C-c C-c		agent-shell-queue-raw-edit-confirm C-c C-k		agent-shell-queue-raw-edit-
 
 In addition to any hooks its parent mode ~text-mode~ might have run, this mode runs the hook ~agent-shell-queue-raw-edit-mode-hook~, as the final or penultimate step during initialization.
 
-**** [[file:../agent-shell-queue-ui.el::2959][agent-shell-queue-raw-edit]] :command:
+**** [[file:../agent-shell-queue-ui.el::2962][agent-shell-queue-raw-edit]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-raw-edit
 :END:
 
 Open the queue for direct YAML editing. Every session not already paused is paused while the edit buffer is live. Confirm changes with M-x agent-shell-queue-raw-edit-confirm; cancel with M-x agent-shell-queue-raw-edit-cancel.
 
-**** [[file:../agent-shell-queue-ui.el::2998][agent-shell-queue-raw-edit-confirm]] :command:
+**** [[file:../agent-shell-queue-ui.el::3001][agent-shell-queue-raw-edit-confirm]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-raw-edit-confirm
 :END:
 
 Validate and apply the YAML in this raw-edit buffer.
 
-**** [[file:../agent-shell-queue-ui.el::3073][agent-shell-queue-raw-edit-cancel]] :command:
+**** [[file:../agent-shell-queue-ui.el::3076][agent-shell-queue-raw-edit-cancel]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-raw-edit-cancel
 :END:
 
 Cancel raw edit; resume exactly the sessions this raw edit newly paused.
 
-**** [[file:../agent-shell-queue-ui.el::3086][agent-shell-queue-import]] :command:
+**** [[file:../agent-shell-queue-ui.el::3089][agent-shell-queue-import]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-import
 :END:
@@ -2135,49 +2154,49 @@ Import queue items from /SOURCE/ (YAML). With no prefix arg reads from clipboard
 
 *** Session Management
 
-**** [[file:../agent-shell-queue-ui.el::3182][agent-shell-queue-buffer-mark-done]] :command:
+**** [[file:../agent-shell-queue-ui.el::3185][agent-shell-queue-buffer-mark-done]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-mark-done
 :END:
 
 Mark the item at point as done.
 
-**** [[file:../agent-shell-queue-ui.el::3188][agent-shell-queue-item-view-mark-done]] :command:
+**** [[file:../agent-shell-queue-ui.el::3191][agent-shell-queue-item-view-mark-done]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-item-view-mark-done
 :END:
 
 Mark the displayed item as done.
 
-**** [[file:../agent-shell-queue-ui.el::3236][agent-shell-queue-buffer-fork]] :command:
+**** [[file:../agent-shell-queue-ui.el::3239][agent-shell-queue-buffer-fork]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-fork
 :END:
 
 Fork the queue starting at the item at point into a new session. Prompts interactively for fork options; uses ~annotated-completing-read~ when called outside the queue buffer to build options without task-at-point context.
 
-**** [[file:../agent-shell-queue-ui.el::3252][agent-shell-queue-buffer-insert-fork-before]] :command:
+**** [[file:../agent-shell-queue-ui.el::3255][agent-shell-queue-buffer-insert-fork-before]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-insert-fork-before
 :END:
 
 Insert a fork queue item before the item at point. Prompts for fork options interactively.
 
-**** [[file:../agent-shell-queue-ui.el::3266][agent-shell-queue-buffer-insert-fork-after]] :command:
+**** [[file:../agent-shell-queue-ui.el::3269][agent-shell-queue-buffer-insert-fork-after]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-buffer-insert-fork-after
 :END:
 
 Insert a fork queue item after the item at point. Prompts for fork options interactively.
 
-**** [[file:../agent-shell-queue-ui.el::3333][agent-shell-queue-interjection-mode-map]] :variable:
+**** [[file:../agent-shell-queue-ui.el::3336][agent-shell-queue-interjection-mode-map]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interjection-mode-map
 :END:
 
 Keymap for [[#agent-shell-queue-interjection-mode][~agent-shell-queue-interjection-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::3341][agent-shell-queue-interjection-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3344][agent-shell-queue-interjection-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interjection-mode
 :END:
@@ -2186,28 +2205,28 @@ Capture mode for interjection messages. Confirm with M-x agent-shell-queue-inter
 
 In addition to any hooks its parent mode ~text-mode~ might have run, this mode runs the hook ~agent-shell-queue-interjection-mode-hook~, as the final or penultimate step during initialization.
 
-**** [[file:../agent-shell-queue-ui.el::3373][agent-shell-queue-interjection-send]] :command:
+**** [[file:../agent-shell-queue-ui.el::3376][agent-shell-queue-interjection-send]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interjection-send
 :END:
 
 Send the interjection message to the agent shell and close this buffer.
 
-**** [[file:../agent-shell-queue-ui.el::3400][agent-shell-queue-interjection-close]] :command:
+**** [[file:../agent-shell-queue-ui.el::3403][agent-shell-queue-interjection-close]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interjection-close
 :END:
 
 Close interjection buffer with choice of handling interrupted task.
 
-**** [[file:../agent-shell-queue-ui.el::3469][agent-shell-queue-interject-available-p]]
+**** [[file:../agent-shell-queue-ui.el::3472][agent-shell-queue-interject-available-p]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interject-available-p
 :END:
 
 Return non-nil when [[#agent-shell-queue-interject][~agent-shell-queue-interject~]] can be called. True when queue data is loaded, a task is running or interjecting, and no interjection buffer is already pending.
 
-**** [[file:../agent-shell-queue-ui.el::3482][agent-shell-queue-interject]] :command:
+**** [[file:../agent-shell-queue-ui.el::3485][agent-shell-queue-interject]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-interject
 :END:
@@ -2216,21 +2235,21 @@ Interrupt the currently running queue task and open an interjection buffer.
 
 *** Input Routing And Queue-Only Mode
 
-**** [[file:../agent-shell-queue-ui.el::3494][agent-shell-queue-intercept-mode]] :variable:
+**** [[file:../agent-shell-queue-ui.el::3497][agent-shell-queue-intercept-mode]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-intercept-mode
 :END:
 
 When non-nil in ~agent-shell~ buffer, capture user-typed turns as queue items.
 
-**** [[file:../agent-shell-queue-ui.el::3497][agent-shell-queue-input-mode]] :variable:
+**** [[file:../agent-shell-queue-ui.el::3500][agent-shell-queue-input-mode]] :variable:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-input-mode
 :END:
 
 Current input routing mode for this ~agent-shell~ buffer. One of ~default~ (normal shell input), ‘queue-intercept’ (capture user input as queue items while still submitting), or ‘queue-only’ (no prompt; all input routed through the queue).  Set via [[#agent-shell-queue-set-input-mode][~agent-shell-queue-set-input-mode~]].
 
-**** [[file:../agent-shell-queue-ui.el::3555][agent-shell-queue-set-input-mode]]
+**** [[file:../agent-shell-queue-ui.el::3558][agent-shell-queue-set-input-mode]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-set-input-mode
 :END:
@@ -2239,14 +2258,14 @@ Current input routing mode for this ~agent-shell~ buffer. One of ~default~ (norm
 
 Set input /MODE/ for /BUF/ (default: current buffer). /MODE/ must be one of ~default~, ‘queue-intercept’, or ‘queue-only’. Enforces mutual exclusivity and updates the prompt indicator.
 
-**** [[file:../agent-shell-queue-ui.el::3593][agent-shell-queue-toggle-input-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3596][agent-shell-queue-toggle-input-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-input-mode
 :END:
 
 Cycle input mode: default → queue-intercept → queue-only → default.
 
-**** [[file:../agent-shell-queue-ui.el::3602][agent-shell-queue-toggle-intercept-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3605][agent-shell-queue-toggle-intercept-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-intercept-mode
 :END:
@@ -2255,7 +2274,7 @@ Cycle input mode: default → queue-intercept → queue-only → default.
 
 Toggle queue-intercept mode for /BUF/; when active, user-typed input is queued.
 
-**** [[file:../agent-shell-queue-ui.el::3614][agent-shell-queue-enable-intercept-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3617][agent-shell-queue-enable-intercept-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-enable-intercept-mode
 :END:
@@ -2264,7 +2283,7 @@ Toggle queue-intercept mode for /BUF/; when active, user-typed input is queued.
 
 Enable queue-intercept mode in /BUF/ so user-typed input is queued.
 
-**** [[file:../agent-shell-queue-ui.el::3624][agent-shell-queue-disable-intercept-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3627][agent-shell-queue-disable-intercept-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-disable-intercept-mode
 :END:
@@ -2273,21 +2292,21 @@ Enable queue-intercept mode in /BUF/ so user-typed input is queued.
 
 Disable queue-intercept mode in /BUF/, returning it to default input mode.
 
-**** [[file:../agent-shell-queue-ui.el::3636][agent-shell-queue-disable-intercept-mode-all]] :command:
+**** [[file:../agent-shell-queue-ui.el::3639][agent-shell-queue-disable-intercept-mode-all]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-disable-intercept-mode-all
 :END:
 
 Reset all live ~agent-shell~ buffers in queue-intercept mode to default.
 
-**** [[file:../agent-shell-queue-ui.el::3650][agent-shell-queue-input-mode-default]] :option:
+**** [[file:../agent-shell-queue-ui.el::3653][agent-shell-queue-input-mode-default]] :option:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-input-mode-default
 :END:
 
 Default input routing mode for new ~agent-shell~ sessions. One of ~default~ (normal shell input), ‘queue-intercept’ (capture user input as queue items while still submitting), or ‘queue-only’ (no prompt; all input routed through the queue). Use [[#agent-shell-queue-set-input-mode-default][~agent-shell-queue-set-input-mode-default~]] to change this and sync all existing sessions simultaneously.
 
-**** [[file:../agent-shell-queue-ui.el::3671][agent-shell-queue-set-input-mode-default]] :command:
+**** [[file:../agent-shell-queue-ui.el::3674][agent-shell-queue-set-input-mode-default]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-set-input-mode-default
 :END:
@@ -2296,35 +2315,35 @@ Default input routing mode for new ~agent-shell~ sessions. One of ~default~ (nor
 
 Set [[#agent-shell-queue-input-mode-default][~agent-shell-queue-input-mode-default~]] to /MODE/ and sync sessions. /MODE/ is prompted interactively from the three valid options. All live ~agent-shell~ buffers are immediately updated to the new default.
 
-**** [[file:../agent-shell-queue-ui.el::3692][agent-shell-queue-reset-all-input-modes]] :command:
+**** [[file:../agent-shell-queue-ui.el::3695][agent-shell-queue-reset-all-input-modes]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-reset-all-input-modes
 :END:
 
 Reset all live ~agent-shell~ buffers to default input mode.
 
-**** [[file:../agent-shell-queue-ui.el::3707][agent-shell-queue-toggle-intercept-default]] :command:
+**** [[file:../agent-shell-queue-ui.el::3710][agent-shell-queue-toggle-intercept-default]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-intercept-default
 :END:
 
 Toggle queue-intercept as the default input mode and sync all sessions.
 
-**** [[file:../agent-shell-queue-ui.el::3714][agent-shell-queue-toggle-only-default]] :command:
+**** [[file:../agent-shell-queue-ui.el::3717][agent-shell-queue-toggle-only-default]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-toggle-only-default
 :END:
 
 Toggle queue-only as the default input mode and sync all sessions.
 
-**** [[file:../agent-shell-queue-ui.el::3755][agent-shell-queue-ready-capture]] :command:
+**** [[file:../agent-shell-queue-ui.el::3758][agent-shell-queue-ready-capture]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-ready-capture
 :END:
 
 Clear the ready overlay and open the queue enqueue dispatch menu. Any keypress in queue-only mode at the idle prompt routes here, giving access to all registered item kinds rather than prompt-only capture.
 
-**** [[file:../agent-shell-queue-ui.el::3769][agent-shell-queue-only-mode]] :command:
+**** [[file:../agent-shell-queue-ui.el::3772][agent-shell-queue-only-mode]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-only-mode
 :END:
@@ -2341,21 +2360,28 @@ To check whether the minor mode is enabled in the current buffer, evaluate the v
 
 The mode’s hook is called both when the mode is enabled and when it is disabled.
 
-**** [[file:../agent-shell-queue-ui.el::3819][agent-shell-queue-setup-capture-completion]]
+
+Key             Binding
+
+RET		agent-shell-queue-ready-capture SPC		agent-shell-queue-ready-capture
+
+<remap> <self-insert-command>	agent-shell-queue-ready-capture
+
+**** [[file:../agent-shell-queue-ui.el::3822][agent-shell-queue-setup-capture-completion]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-setup-capture-completion
 :END:
 
 Configure Corfu and completion-at-point for queue capture and edit buffers.
 
-**** [[file:../agent-shell-queue-ui.el::3840][agent-shell-queue-ui-install-nerd-icons]] :command:
+**** [[file:../agent-shell-queue-ui.el::3843][agent-shell-queue-ui-install-nerd-icons]] :command:
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-ui-install-nerd-icons
 :END:
 
 Register ‘agent-shell-queue’ mode icons in ~nerd-icons-mode-icon-alist~.
 
-**** [[file:../agent-shell-queue-ui.el::3846][agent-shell-queue-ui-uninstall-nerd-icons]]
+**** [[file:../agent-shell-queue-ui.el::3849][agent-shell-queue-ui-uninstall-nerd-icons]]
 :PROPERTIES:
 :CUSTOM_ID: agent-shell-queue-ui-uninstall-nerd-icons
 :END:
@@ -2378,7 +2404,9 @@ Path to the SQLite database file used by the queue DB backend. When nil, the pat
 :CUSTOM_ID: agent-shell-queue-db-enable
 :END:
 
-Activate the SQLite persistence backend for agent-shell-queue. When DB-FILE is non-nil, use it as the database path; otherwise the default path under ~user-emacs-directory~ is used (see [[#agent-shell-queue-db-file][~agent-shell-queue-db-file~]]). Sets [[#agent-shell-queue-save-function][~agent-shell-queue-save-function~]], [[#agent-shell-queue-load-function][~agent-shell-queue-load-function~]], and [[#agent-shell-queue-state-file-function][~agent-shell-queue-state-file-function~]] to SQLite-aware variants. Saves the previous values so [[#agent-shell-queue-db-disable][~agent-shell-queue-db-disable~]] can restore them.
+: (fn &optional DB-FILE)
+
+Activate the SQLite persistence backend for agent-shell-queue. When /DB-FILE/ is non-nil, use it as the database path; otherwise the default path under ~user-emacs-directory~ is used (see [[#agent-shell-queue-db-file][~agent-shell-queue-db-file~]]). Sets [[#agent-shell-queue-save-function][~agent-shell-queue-save-function~]], [[#agent-shell-queue-load-function][~agent-shell-queue-load-function~]], and [[#agent-shell-queue-state-file-function][~agent-shell-queue-state-file-function~]] to SQLite-aware variants. Saves the previous values so [[#agent-shell-queue-db-disable][~agent-shell-queue-db-disable~]] can restore them.
 
 **** [[file:../agent-shell-queue-db.el::248][agent-shell-queue-db-disable]] :command:
 :PROPERTIES:
@@ -2406,7 +2434,9 @@ Export current queue items from SQLite to a YAML buffer. Loads current state fro
 :CUSTOM_ID: agent-shell-queue-db-import
 :END:
 
-Import queue items from YAML into the SQLite database. SOURCE follows the same convention as [[#agent-shell-queue-import][~agent-shell-queue-import~]]: nil or ‘clipboard’ reads from the clipboard; ‘file’ prompts for a file. After importing, the DB is flushed immediately.
+: (fn &optional SOURCE)
+
+Import queue items from YAML into the SQLite database. /SOURCE/ follows the same convention as [[#agent-shell-queue-import][~agent-shell-queue-import~]]: nil or ‘clipboard’ reads from the clipboard; ‘file’ prompts for a file. After importing, the DB is flushed immediately.
 
 **** [[file:../agent-shell-queue-db.el::354][agent-shell-queue-db-enable-done-log]] :command:
 :PROPERTIES:

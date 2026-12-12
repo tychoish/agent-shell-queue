@@ -26,6 +26,10 @@
 (require 'agent-shell-queue-plan)
 (require 'agent-shell-queue-org)
 
+(declare-function agent-shell-menu-install "agent-shell-menu")
+(declare-function agent-shell-menu--switch-buffer "agent-shell-menu")
+(declare-function agent-shell-menu-name-buffer "agent-shell-menu")
+
 (autoload 'agent-shell-queue-overload-mode "agent-shell-queue-overload"
   "Global minor mode routing inbuilt agent-shell queue to ASQ." t)
 
@@ -52,7 +56,8 @@ Applied when `agent-shell-queue-global-mode' is enabled."
   :group 'agent-shell-queue)
 
 (defvar agent-shell-queue-global--saved-settings nil
-  "Alist of (SYMBOL . (BOUNDP . VALUE)) saved before enabling `agent-shell-queue-global-mode'.")
+  "Alist of (SYMBOL . (BOUNDP . VALUE)) saved before enabling global mode.
+Used by `agent-shell-queue-global-mode'.")
 
 (defun agent-shell-queue-global--apply-settings ()
   "Save previous values and apply `agent-shell-queue-global-managed-settings'."
