@@ -14,6 +14,27 @@ for navigating and controlling agent sessions, covering permission resolution,
 action selection, command insertion, and collapse control.  The menu requires
 the queue and can be loaded separately with ~(require 'agent-shell-menu)~.
 
+* Shared Dashboard Views
+:PROPERTIES:
+:CUSTOM_ID: shared-dashboard-views
+:END:
+
+Requires =dashux= 0.1.  Press =/= for grouped, live-count-annotated
+=+attribute:value= and =-attribute:value= filters.  Clauses compose without
+clearing unrelated filters; a non-empty view cannot be filtered to zero rows.
+Multi-valued positive attributes use AND; single-valued positives use OR.
+
+The =v= prefix provides =s= save, =j= load here, =o= open saved, =c= clone,
+=b= switch buffer, =d= delete, =r= rename, =-= remove a clause, and =w= scope.
+Press =-= to restore the saved/loaded/cloned base, or =C-u -= / =v 0= to
+clear clauses while retaining scope.  Buffer names follow the active view.
+Saved views persist when =savehist-mode= is enabled.
+
+Queue views share the live store but keep independent filters and layouts.
+Store changes refresh every live queue view.  Killing a secondary view leaves
+running and active queue items untouched; cleanup runs only for the final view.
+The =n= and =w= scope commands remain available.
+
 * Contents                                                       :TOC_3:
 - [[#overview][Overview]]
 - [[#installation][Installation]]
@@ -130,6 +151,9 @@ Below is an example ~use-package~ configuration block mirroring typical producti
 #+END_SRC
 
 ** Key Options & Customization
+:PROPERTIES:
+:CUSTOM_ID: key-options--customization
+:END:
 - *Serialization Format*: ~agent-shell-queue-serialization-format~ controls queue persistence (~'org~, ~'json~, ~'yaml~, or ~'plist~).
 - *SQLite Backend*: To use SQLite instead of file serialization, call ~(agent-shell-queue-db-enable)~ or set ~agent-shell-queue-db-file~.
 - *Safe Save Backups*: ~agent-shell-queue-safe-save~ enables versioned queue backups, capped by ~agent-shell-queue-safe-save-max-files~.
@@ -210,6 +234,9 @@ Detailed API documentation for all interactive commands, options, and functions 
 | [[file:docs/api.org::*Archive Management][Archive Management]]                | Manual and batch item archiving and archive recovery                     |
 
 ** Persistence & Integrations
+:PROPERTIES:
+:CUSTOM_ID: persistence--integrations
+:END:
 | Topic / Heading               | Description                                                               |
 |-------------------------------+---------------------------------------------------------------------------|
 | [[file:docs/api.org::*agent-shell-queue-persistence][agent-shell-queue-persistence]] | SQLite backqend integration, database inspection, and state export/import |

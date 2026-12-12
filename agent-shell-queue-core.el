@@ -953,9 +953,9 @@ is called."
   (run-hooks 'agent-shell-queue-after-reload-hook)
   (agent-shell-queue--refresh-buffer)
 
-  (when-let* ((buf (get-buffer "*agent-shell-queue*")))
-    (with-current-buffer buf
-      (force-mode-line-update)))
+  (seq-do (lambda (buffer)
+            (with-current-buffer buffer (force-mode-line-update)))
+          (agent-shell-queue--live-buffers))
   (message "agent-shell-queue: reloaded from disk — still PAUSED (M-x agent-shell-queue-resume to run)"))
 
 ;;;###autoload
@@ -2681,13 +2681,19 @@ NEXT-P, when non-nil, marks the item as the next to be dispatched."
                 (t nil))))
     (cons status-str face)))
 
+(defun agent-shell-queue--live-buffers ()
+  "Return all live queue display buffers, regardless of their names."
+  (seq-filter (lambda (buffer)
+                (with-current-buffer buffer
+                  (derived-mode-p 'agent-shell-queue-mode)))
+              (buffer-list)))
+
 (defun agent-shell-queue--refresh-buffer ()
-  "Refresh the *agent-shell-queue* buffer if it is visible."
-  (when-let* ((buf (get-buffer "*agent-shell-queue*"))
-              (_ (buffer-live-p buf)))
-    (with-current-buffer buf
-      (when (derived-mode-p 'agent-shell-queue-mode)
-	(agent-shell-queue-buffer-refresh)))))
+  "Refresh every live queue display buffer using its own view state."
+  (seq-do (lambda (buffer)
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer (agent-shell-queue-buffer-refresh))))
+          (agent-shell-queue--live-buffers)))
 
 ;; Scope / narrowing
 

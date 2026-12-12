@@ -22,6 +22,7 @@
 (require 'agent-shell-queue-proposals)
 (require 'transient)
 (require 'annotated-completing-read)
+(require 'dashux)
 (require 'nerd-icons)
 
 (declare-function agent-shell-queue-persistence-request-save "agent-shell-queue-persistence")
@@ -40,6 +41,12 @@
 (defvar agent-shell-queue-input-mode)
 (defvar agent-shell-queue-input-mode-default)
 (defvar agent-shell-queue-only-mode)
+
+(defconst agent-shell-queue--view-layout-variables
+  '(agent-shell-queue-show-buffer-column agent-shell-queue-show-kind-column
+    agent-shell-queue-show-ordinal-column agent-shell-queue-show-age-column
+    agent-shell-queue-multiline-format)
+  "Buffer-local queue layout settings captured in saved views.")
 
 (defface agent-shell-queue-blocked-face
   '((t :foreground "darkorange3"))
@@ -675,16 +682,27 @@ Directories are derived from live shell buffers and directory queue buckets."
                                              :require-match t
                                              :history 'agent-shell-queue-set-scope))
            (scope (cdr (assoc label candidates))))
-      (setq-local agent-shell-queue--display-scope scope)
-      (agent-shell-queue-buffer-refresh)
+      (if dashux-mode
+          (let ((state (dashux--snapshot)))
+            (setf (dashux-state-scope state)
+                  (if scope
+                      (list :type (car scope) :value (cdr scope))
+                    '(:type global)))
+            (dashux--commit-state state nil t))
+        (setq-local agent-shell-queue--display-scope scope)
+        (agent-shell-queue-buffer-refresh))
       (force-mode-line-update))))
 
 ;;;###autoload
 (defun agent-shell-queue-scope-global ()
   "Reset the queue buffer to the global scope (show all items)."
   (interactive)
-  (setq-local agent-shell-queue--display-scope nil)
-  (agent-shell-queue-buffer-refresh)
+  (if dashux-mode
+      (let ((state (dashux--snapshot)))
+        (setf (dashux-state-scope state) '(:type global))
+        (dashux--commit-state state nil t))
+    (setq-local agent-shell-queue--display-scope nil)
+    (agent-shell-queue-buffer-refresh))
   (force-mode-line-update))
 
 (defvar agent-shell-queue-mode-map
@@ -760,18 +778,20 @@ reinitializing headers on pure content refreshes.")
   "Clean up in-flight items when the queue display buffer is killed.
 Running items are marked aborted; active (scheduled) items are blocked.skip.
 This prevents tasks from executing without any supervisory display."
-  (agent-shell-queue--ensure-loaded)
-  (seq-do (lambda (bucket)
-            (seq-do (lambda (item)
-                      (pcase (agent-shell-queue-item-status item)
-                        ('running
-                         (setf (agent-shell-queue-item-status item) 'aborted)
-                         (setf (agent-shell-queue-item-outcome item) 'canceled))
-                        ('active
-                         (setf (agent-shell-queue-item-status item) 'blocked.skip))))
-                    (cdr bucket)))
-          (agent-shell-queue-store-items agent-shell-queue--store))
-  (agent-shell-queue--save))
+  (unless (seq-some (lambda (buffer) (not (eq buffer (current-buffer))))
+                    (agent-shell-queue--live-buffers))
+    (agent-shell-queue--ensure-loaded)
+    (seq-do (lambda (bucket)
+              (seq-do (lambda (item)
+                        (pcase (agent-shell-queue-item-status item)
+                          ('running
+                           (setf (agent-shell-queue-item-status item) 'aborted)
+                           (setf (agent-shell-queue-item-outcome item) 'canceled))
+                          ('active
+                           (setf (agent-shell-queue-item-status item) 'blocked.skip))))
+                      (cdr bucket)))
+            (agent-shell-queue-store-items agent-shell-queue--store))
+    (agent-shell-queue--save)))
 
 (define-derived-mode agent-shell-queue-mode tabulated-list-mode "Queue"
   "Major mode for reviewing and managing the `agent-shell' prompt queue."
@@ -819,6 +839,8 @@ This prevents tasks from executing without any supervisory display."
                           state sessions depth
                           (or scope-display "")
                           flush-display (or next-display "")))))
+  (seq-do #'make-local-variable agent-shell-queue--view-layout-variables)
+  (dashux-mode 1)
   (add-hook 'kill-buffer-hook #'agent-shell-queue--on-queue-buffer-kill nil t))
 
 (defun agent-shell-queue--activity-state ()
@@ -919,27 +941,32 @@ then places the unassigned bucket last."
          (visible (seq-filter (lambda (it)
                                 (agent-shell-queue--scope-matches-p (car it) scope))
                               (agent-shell-queue-store-items agent-shell-queue--store)))
-         (unassigned (assoc agent-shell-queue--unassigned-key visible))
+         (filtered (if dashux-mode
+                       (seq-map
+                        (lambda (bucket)
+                          (cons (car bucket)
+                                (thread-last (cdr bucket)
+                                  (seq-map (lambda (item) (cons (car bucket) item)))
+                                  (dashux-filter-items (dashux-backend-for-mode)
+                                                       dashux--current)
+                                  (seq-map #'cdr))))
+                        visible)
+                     visible))
+         (unassigned (assoc agent-shell-queue--unassigned-key filtered))
          (assigned (seq-remove (lambda (it) (equal (car it) agent-shell-queue--unassigned-key))
-                               visible)))
+                               filtered)))
     (if unassigned
         (append assigned (list unassigned))
       assigned)))
 
 (defun agent-shell-queue-buffer-refresh ()
   "Rebuild the tabulated list from current queue state.
-When invoked outside `agent-shell-queue-mode', safely redirects to
-the `*agent-shell-queue*' buffer if live and in queue mode, preventing
-accidental corruption of other buffers."
+When invoked outside `agent-shell-queue-mode', redirect to the first
+live queue display, including a renamed or cloned view."
   (interactive)
   (if (not (derived-mode-p 'agent-shell-queue-mode))
-      (if-let* ((buf (get-buffer "*agent-shell-queue*")))
-          (if (and (buffer-live-p buf)
-                   (with-current-buffer buf (derived-mode-p 'agent-shell-queue-mode)))
-              (with-current-buffer buf
-                (agent-shell-queue-buffer-refresh))
-            (when (called-interactively-p 'interactive)
-              (user-error "Buffer *agent-shell-queue* is not in agent-shell-queue-mode")))
+      (if-let* ((buf (car (agent-shell-queue--live-buffers))))
+          (with-current-buffer buf (agent-shell-queue-buffer-refresh))
         (when (called-interactively-p 'interactive)
           (user-error "No *agent-shell-queue* buffer exists")))
     (agent-shell-queue--ensure-loaded)
@@ -3821,6 +3848,105 @@ access to all registered item kinds rather than prompt-only capture."
   (dolist (entry agent-shell-queue-ui--nerd-icon-entries)
     (setq nerd-icons-mode-icon-alist
           (remove entry nerd-icons-mode-icon-alist))))
+
+(defun agent-shell-queue--view-items ()
+  "Return scoped (BUCKET . ITEM) pairs from the live shared store."
+  (thread-last (agent-shell-queue-store-items agent-shell-queue--store)
+    (seq-filter (lambda (bucket)
+                  (agent-shell-queue--scope-matches-p
+                   (car bucket) agent-shell-queue--display-scope)))
+    (seq-mapcat (lambda (bucket)
+                  (seq-map (lambda (item) (cons (car bucket) item)) (cdr bucket))))))
+
+(defun agent-shell-queue--view-value (pair attribute)
+  "Return ATTRIBUTE's value from the queue PAIR."
+  (let ((item (cdr pair)))
+    (pcase attribute
+      ('status (agent-shell-queue-item-status item))
+      ('kind (agent-shell-queue-item-kind item))
+      ('buffer (car pair))
+      ('dir (or (agent-shell-queue-item-directory item)
+                (when-let* ((buffer (get-buffer (car pair))))
+                  (buffer-local-value 'default-directory buffer))
+                (when (agent-shell-queue--dir-bucket-p (car pair))
+                  (agent-shell-queue--dir-from-bucket (car pair)))))
+      ('background (if (agent-shell-queue-item-background item) 'true 'false))
+      ('text (format "%s" (agent-shell-queue-item-args item))))))
+
+(defun agent-shell-queue--view-backend ()
+  "Build the backend for live queue views."
+  (dashux-backend-create
+   :id 'agent-shell-queue :mode 'agent-shell-queue-mode
+   :format-buffer-name (lambda (tag)
+                         (if tag
+                             (format "*agent-shell-queue: %s*" tag)
+                           "*agent-shell-queue*"))
+   :items-fn #'agent-shell-queue--view-items
+   :attributes
+   (append
+    (seq-map
+     (lambda (name)
+       (dashux-attribute-create
+        :name name :label (symbol-name name) :cardinality 'single
+        :values-fn
+        (lambda (items)
+          (thread-last items
+            (seq-map (lambda (pair) (agent-shell-queue--view-value pair name)))
+            (seq-filter #'identity)
+            seq-uniq
+            (seq-map #'list)))
+        :match-fn (lambda (pair value)
+                    (equal value (agent-shell-queue--view-value pair name)))))
+     '(status kind buffer dir background))
+    (list (dashux-attribute-create
+           :name 'text :label "text" :cardinality 'multi
+           :prompt-fn (lambda (_) (read-regexp "Queue text regexp: "))
+           :match-fn (lambda (pair value)
+                       (string-match-p value (agent-shell-queue--view-value pair 'text))))))
+   :default-state-fn
+   (lambda ()
+     (dashux-state-create
+      :scope (if agent-shell-queue--display-scope
+                 (list :type (car agent-shell-queue--display-scope)
+                       :value (cdr agent-shell-queue--display-scope))
+               '(:type global))))
+   :apply-fn
+   (lambda (state)
+     (let ((scope (dashux-state-scope state)))
+       (setq agent-shell-queue--display-scope
+             (unless (eq (plist-get scope :type) 'global)
+               (cons (plist-get scope :type) (plist-get scope :value)))))
+     (agent-shell-queue-buffer-refresh)
+     (force-mode-line-update))
+   :capture-extra-fn
+   (lambda () (seq-map (lambda (variable) (cons variable (symbol-value variable)))
+                       agent-shell-queue--view-layout-variables))
+   :restore-extra-fn
+   (lambda (extra)
+     (seq-do (lambda (entry)
+               (when (memq (car entry) agent-shell-queue--view-layout-variables)
+                 (set (make-local-variable (car entry)) (cdr entry))))
+             extra))
+   :scope-format-fn
+   (lambda (scope) (unless (eq (plist-get scope :type) 'global)
+                    (format "%s:%s" (plist-get scope :type) (plist-get scope :value))))
+   :scope-prompt-fn
+   (lambda ()
+     (let ((scope (annotated-completing-read
+                   (seq-map (lambda (entry)
+                              (list (car entry) "scope"
+                                    :type (or (cadr entry) 'global)
+                                    :value (cddr entry)))
+                            (agent-shell-queue--scope-candidates))
+                   :prompt "Queue scope: " :require-match t :or-nil t)))
+       scope))
+   :open-buffer-fn
+   (lambda (_state)
+     (let ((buffer (generate-new-buffer "*agent-shell-queue*")))
+       (with-current-buffer buffer (agent-shell-queue-mode))
+       buffer))))
+
+(dashux-register-backend (agent-shell-queue--view-backend))
 
 (provide 'agent-shell-queue-ui)
 
