@@ -2,7 +2,7 @@
 
 * Features
 
-- *Storage Backends*: Plist (default), JSON, YAML, Org-mode file backend ([[file:api.org::#agent-shell-queue-org-refile-from-heading][~agent-shell-queue-org~]]), or SQLite database ([[file:api.org::#agent-shell-queue-db-enable][~agent-shell-queue-db~]]). Configured via [[file:api.org::#agent-shell-queue-serialization-format][~agent-shell-queue-serialization-format~]].
+- *Storage Backends*: Plist (default), JSON, YAML, Org-mode file backend ([[file:api.org::#agent-shell-queue-org-capture-from-heading][~agent-shell-queue-org~]]), or SQLite database ([[file:api.org::#agent-shell-queue-db-enable][~agent-shell-queue-db~]]). Configured via [[file:api.org::#agent-shell-queue-serialization-format][~agent-shell-queue-serialization-format~]].
 
 - *Safe-Save Versioned Backups*: Automatic timestamped backups prior to state writes (via [[file:api.org::#agent-shell-queue-safe-save][~agent-shell-queue-safe-save~]]) with point-in-time restore (via [[file:api.org::#agent-shell-queue-restore-from-backup][~agent-shell-queue-restore-from-backup~]]).
 

@@ -8,7 +8,7 @@
 - *Context and Region Seeding*: Capture prompts seeded from the active region (via [[file:api.org::#agent-shell-queue-capture-from-region][~agent-shell-queue-capture-from-region~]]) or buffer context (via [[file:api.org::#agent-shell-queue-capture-from-context][~agent-shell-queue-capture-from-context~]]).
 
 - *Org-Mode Heading Refile*: Ingest task trees directly from Org files into the
-  prompt queue (via [[file:api.org::#agent-shell-queue-org-refile-from-heading][~agent-shell-queue-org-refile-from-heading~]]).
+  prompt queue (via [[file:api.org::#agent-shell-queue-org-capture-from-heading][~agent-shell-queue-org-capture-from-heading~]]).
 
 - *Directory-Scoped Queues*: Queue items for directories without an active
   shell (via [[file:api.org::#agent-shell-queue-add-directory][~agent-shell-queue-add-directory~]] or [[file:api.org::#agent-shell-queue-enqueue-directory][~agent-shell-queue-enqueue-directory~]]); shells spawn automatically upon dispatch.
@@ -28,7 +28,7 @@ source line numbers, and progress instructions, use
 - [[file:api.org::#agent-shell-queue-capture][~agent-shell-queue-capture~]]: Open an interactive markdown buffer for prompt composition.
 - [[file:api.org::#agent-shell-queue-capture-unassigned][~agent-shell-queue-capture-unassigned~]]: Open capture buffer targeting the unassigned queue.
 - [[file:api.org::#agent-shell-queue-capture-from-region][~agent-shell-queue-capture-from-region~]]: Pre-seed capture buffer from active region.
-- [[file:api.org::#agent-shell-queue-org-refile-from-heading][~agent-shell-queue-org-refile-from-heading~]]: Convert current Org heading into a queue item.
+- [[file:api.org::#agent-shell-queue-org-capture-from-heading][~agent-shell-queue-org-capture-from-heading~]]: Convert current Org heading into a queue item.
 - [[file:api.org::#agent-shell-queue-add-directory][~agent-shell-queue-add-directory~]] / [[file:api.org::#agent-shell-queue-enqueue-directory][~agent-shell-queue-enqueue-directory~]]: Target directory queues.
 
 * Example
