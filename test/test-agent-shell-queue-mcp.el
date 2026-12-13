@@ -31,6 +31,12 @@
                   asq_set_background asq_pause asq_resume))
     (should (map-elt (mcpkit-service-tools agent-shell-queue-mcp-service) (format "%s" tool)))))
 
+(ert-deftest asq-mcp-provider-registers-queue-test ()
+  "Contribute the queue without registering optional train tools."
+  (cl-letf (((symbol-function 'agent-shell-queue-train-mcp-register)
+             (lambda () (ert-fail "Train tools must remain opt-in"))))
+    (should (equal (agent-shell-queue-mcp-provider) '(asq)))))
+
 (ert-deftest asq-mcp-propose-delegates-without-release-test ()
   (let ((item (agent-shell-queue-item--make :id "proposal" :status 'blocked.review))
         received)

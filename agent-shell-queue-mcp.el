@@ -380,5 +380,13 @@ Return an error plist when ID is unknown, or when BODY signals an error."
     (mcpkit-register-service agent-shell-queue-mcp-service))
   agent-shell-queue-mcp-service)
 
+;;;###autoload
+(defun agent-shell-queue-mcp-provider ()
+  "Register and return the agent-shell queue MCP service name."
+  (agent-shell-queue-mcp-register)
+  '(asq))
+
+;;;###autoload (add-hook 'mcpkit-provider-functions #'agent-shell-queue-mcp-provider)
+
 (provide 'agent-shell-queue-mcp)
 ;;; agent-shell-queue-mcp.el ends here
