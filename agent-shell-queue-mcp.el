@@ -151,21 +151,46 @@ Return an error plist when ID is unknown, or when BODY signals an error."
   :description "Persist a prompt held for human review. Retries with the same request_id recover the original item; conflicting reuse fails. This never releases or dispatches work. Use asq_enqueue only for already authorized runnable work."
   :input-schema '(:type "object"
                   :properties (:prompt (:type "string")
-                               :buffer (:type "string" :description "Explicit live agent-shell buffer")
+                               :buffer (:type "string" :description "Explicit live agent-shell buffer (optional when shell_spec specifies strategy new and dir)")
                                :request_id (:type "string" :description "Caller-generated durable idempotency key")
                                :background (:type "boolean")
+                               :dependencies (:type "array"
+                                              :items (:type "object"
+                                                      :properties (:id (:type "string")
+                                                                   :on (:type "string"))
+                                                      :required ["id" "on"]))
+                               :shell_spec (:type "object"
+                                            :properties (:strategy (:type "string")
+                                                         :dir (:type "string")
+                                                         :providers (:type "array" :items (:type "string"))
+                                                         :display (:type "string")
+                                                         :context_policy (:type "string")
+                                                         :fork_from (:type "string")
+                                                         :fork_fallback (:type "string")))
                                :source (:type "object"
                                         :properties (:provider (:type "string")
                                                      :entry_ids (:type "array" :items (:type "string")))
                                         :required ["provider" "entry_ids"]))
-                  :required ["prompt" "buffer" "request_id"])
+                  :required ["prompt" "request_id"])
   (agent-shell-queue-mcp--ensure-queue)
-  (let ((item (agent-shell-queue-propose
-               (plist-get args :prompt) (plist-get args :buffer)
-               (plist-get args :request_id) (plist-get args :source)
-               (eq (plist-get args :background) t))))
+  (let* ((deps (plist-get args :dependencies))
+         (spec (plist-get args :shell_spec))
+         (item (if (or deps spec)
+                   (agent-shell-queue-propose
+                    (plist-get args :prompt) (plist-get args :buffer)
+                    (plist-get args :request_id) (plist-get args :source)
+                    (eq (plist-get args :background) t)
+                    deps spec)
+                 (agent-shell-queue-propose
+                  (plist-get args :prompt) (plist-get args :buffer)
+                  (plist-get args :request_id) (plist-get args :source)
+                  (eq (plist-get args :background) t))))
+         (buf (or (plist-get args :buffer)
+                  (car (agent-shell-queue-get-item-by-id
+                        (agent-shell-queue-item-id item)))
+                  "")))
     (list :id (agent-shell-queue-item-id item)
-          :buffer (plist-get args :buffer)
+          :buffer buf
           :status (symbol-name (agent-shell-queue-item-status item))
           :proposal (agent-shell-queue-proposal-data item))))
 

@@ -239,5 +239,23 @@
                      "error"))
       (should (equal (nreverse calls) '(pause resume spause sresume))))))
 
+(ert-deftest asq-mcp-propose-supports-deps-and-shell-spec-test ()
+  (let ((item (agent-shell-queue-item--make :id "p-spec" :status 'blocked.review))
+        received)
+    (cl-letf (((symbol-function 'agent-shell-queue-mcp--ensure-queue) #'ignore)
+              ((symbol-function 'agent-shell-queue-propose)
+               (lambda (&rest arguments) (setq received arguments) item))
+              ((symbol-function 'agent-shell-queue-get-item-by-id)
+               (lambda (_id) (cons "dir:/tmp/repo/" item))))
+      (let ((res (asq-mcp-test--call
+                  'asq_propose
+                  '(:prompt "Build" :request_id "req-spec"
+                    :dependencies ((:id "q-up" :on ":success"))
+                    :shell_spec (:strategy "new" :dir "/tmp/repo")))))
+        (should (equal "blocked.review" (plist-get res :status)))
+        (should (equal "dir:/tmp/repo/" (plist-get res :buffer)))
+        (should (equal (nth 5 received) '((:id "q-up" :on ":success"))))
+        (should (equal (nth 6 received) '(:strategy "new" :dir "/tmp/repo")))))))
+
 (provide 'test-agent-shell-queue-mcp)
 ;;; test-agent-shell-queue-mcp.el ends here

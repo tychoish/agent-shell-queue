@@ -194,5 +194,52 @@
               (should (equal directory (agent-shell-queue-item-directory restored)))))
         (agent-shell-queue-db--close)))))
 
+(ert-deftest asq-proposal/dependency-events-never-promote-held-proposal ()
+  "Dependency completion never promotes a blocked.review proposal; rejection notifies dependents."
+  (asq-proposal-test-with-store
+    (let* ((upstream (agent-shell-queue-enqueue-with-spec :args "build" :buffer (buffer-name shell)))
+           (prop (agent-shell-queue-propose "Deploy" (buffer-name shell) "held-dep"))
+           (downstream (agent-shell-queue-enqueue-with-spec
+                        :args "after-reject" :buffer (buffer-name shell)
+                        :dependencies `((:id ,(agent-shell-queue-item-id prop) :on :failure)))))
+      ;; Force dependencies onto proposal to test guard
+      (setf (agent-shell-queue-item-dependencies prop)
+            `((:id ,(agent-shell-queue-item-id upstream) :on :success)))
+      (agent-shell-queue--complete-item upstream (buffer-name shell))
+      ;; Proposal must remain blocked.review
+      (should (eq 'blocked.review (agent-shell-queue-item-status prop)))
+      ;; Rejecting proposal notifies downstream :failure dependent
+      (agent-shell-queue-remove (agent-shell-queue-item-id prop))
+      (should (eq 'active (agent-shell-queue-item-status downstream))))))
+
+(ert-deftest asq-proposal/dependencies-and-shell-spec-fingerprint ()
+  "Proposals support dependencies and new-shell shell-spec with hash verification."
+  (asq-proposal-test-with-store
+    (let* ((upstream (agent-shell-queue-enqueue-with-spec :args "up" :buffer (buffer-name shell)))
+           (up-id (agent-shell-queue-item-id upstream))
+           (prop (agent-shell-queue-propose
+                  "Run in fresh shell" nil "spec-prop-1"
+                  '(:provider "stax" :entry_ids ["e1"]) t
+                  `((:id ,up-id :on :success))
+                  `(:strategy new :dir ,directory :providers ("anthropic") :display :background)))
+           (prop-id (agent-shell-queue-item-id prop))
+           confirmed-prompt)
+      (should (eq 'blocked.review (agent-shell-queue-item-status prop)))
+      (should (agent-shell-queue--dir-bucket-p
+               (car (agent-shell-queue--item-by-id prop-id))))
+      (cl-letf (((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (prompt) (setq confirmed-prompt prompt) t)))
+        (agent-shell-queue-release-proposal prop-id)
+        (should (string-search "Dependencies:" confirmed-prompt))
+        (should (string-search "Shell spec:" confirmed-prompt))
+        ;; Releases into blocked.dep since upstream hasn't completed yet
+        (should (eq 'blocked.dep (agent-shell-queue-item-status prop)))
+        ;; Tampering with shell-spec invalidates approved_hash on assert
+        (setf (agent-shell-queue-item-shell-spec prop)
+              `(:strategy new :dir ,directory :providers ("openai")))
+        (should-error (agent-shell-queue--assert-proposal-released prop) :type 'user-error)
+        (should (eq 'blocked.review (agent-shell-queue-item-status prop)))))))
+
 (provide 'test-agent-shell-queue-proposals)
 ;;; test-agent-shell-queue-proposals.el ends here
