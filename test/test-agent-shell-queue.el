@@ -751,6 +751,245 @@ which populates item.response from the shell buffer content."
     (let ((item (agent-shell-queue--make-item "hello" t)))
       (should (agent-shell-queue-item-background item)))))
 
+(ert-deftest agent-shell-queue/item-struct-dependencies-and-shell-spec ()
+  "New `dependencies' and `shell-spec' slots preserve proposal index and migrate."
+  (agent-shell-queue-test/isolate
+    (let* ((deps '((:id "q-prev" :on :success)))
+           (spec '(:strategy new :dir "/tmp/repo" :providers ("anthropic") :display :background))
+           (item (agent-shell-queue--make-item "run tests" t 'prompt 1 2 deps spec))
+           (plist (agent-shell-queue-item-to-plist item))
+           (restored (agent-shell-queue-item-from-plist plist)))
+      (should (equal deps (agent-shell-queue-item-dependencies item)))
+      (should (equal spec (agent-shell-queue-item-shell-spec item)))
+      (should (equal deps (agent-shell-queue-item-dependencies restored)))
+      (should (equal spec (agent-shell-queue-item-shell-spec restored)))
+      ;; Simulate a pre-DAG struct vector (2 slots shorter, ending at `proposal')
+      (let* ((cur-len (length item))
+             (stale (make-vector (- cur-len 2) nil)))
+        (dotimes (i (- cur-len 2))
+          (aset stale i (aref item i)))
+        (setf (aref stale (1- (- cur-len 2))) "prop-token-1")
+        (let ((migrated (agent-shell-queue--migrate-item-if-stale stale)))
+          (should migrated)
+          (should (equal "prop-token-1" (agent-shell-queue-item-proposal migrated)))
+          (should (null (agent-shell-queue-item-dependencies migrated)))
+          (should (null (agent-shell-queue-item-shell-spec migrated))))))))
+
+(ert-deftest agent-shell-queue/dag-validation-and-enqueue-with-spec ()
+  "Enqueue validates DAG cycles, triggers, and targets, and sets blocked.dep."
+  (agent-shell-queue-test/isolate
+    (let* ((a (agent-shell-queue-enqueue-with-spec
+               :args "build"
+               :shell-spec '(:strategy new :dir "/tmp/proj" :display :background)))
+           (a-id (agent-shell-queue-item-id a))
+           (b (agent-shell-queue-enqueue-with-spec
+               :args "lint"
+               :dependencies `((:id ,a-id :on :success))
+               :shell-spec '(:strategy reuse :dir "/tmp/proj")))
+           (b-id (agent-shell-queue-item-id b))
+           (c (agent-shell-queue-enqueue-with-spec
+               :args "test"
+               :dependencies `((:id ,a-id :on :success)
+                               (:id ,b-id :on :completed))
+               :shell-spec '(:strategy unassigned))))
+      (should (eq 'active (agent-shell-queue-item-status a)))
+      (should (eq 'blocked.dep (agent-shell-queue-item-status b)))
+      (should (eq 'blocked.dep (agent-shell-queue-item-status c)))
+      (should (cdr (assoc (agent-shell-queue--bucket-for-dir "/tmp/proj")
+                          (agent-shell-queue-store-items agent-shell-queue--store))))
+      (should (cdr (assoc agent-shell-queue--unassigned-key
+                          (agent-shell-queue-store-items agent-shell-queue--store))))
+      ;; Unknown target errors
+      (should-error
+       (agent-shell-queue-enqueue-with-spec
+        :args "bad"
+        :dependencies '((:id "missing-id" :on :success)))
+       :type 'user-error)
+      ;; Unknown trigger errors
+      (should-error
+       (agent-shell-queue-enqueue-with-spec
+        :args "bad-trig"
+        :dependencies `((:id ,a-id :on :bogus)))
+       :type 'user-error)
+      ;; Self-loop errors
+      (should-error
+       (agent-shell-queue--validate-no-cycle-p
+        a-id `((:id ,a-id :on :success)))
+       :type 'user-error)
+      ;; Indirect cycle: a -> c -> b -> a
+      (should-error
+       (agent-shell-queue--validate-no-cycle-p
+        a-id `((:id ,(agent-shell-queue-item-id c) :on :success)))
+       :type 'user-error))))
+
+(ert-deftest agent-shell-queue/dependency-triggers-and-unmet ()
+  "Verify :started, :success, :failure, :aborted, :completed, removal, and blocked.task."
+  (agent-shell-queue-test/isolate
+    (let* ((done-hook-ids nil)
+           (hook-fn (lambda (_buf it) (push (agent-shell-queue-item-id it) done-hook-ids))))
+      (add-hook 'agent-shell-queue-item-done-hook hook-fn)
+      (unwind-protect
+          (let* ((u1 (agent-shell-queue-enqueue-with-spec :args "u1" :buffer "*b1*"))
+                 (u1-id (agent-shell-queue-item-id u1))
+                 (on-start (agent-shell-queue-enqueue-with-spec
+                            :args "on-start" :buffer "*b2*"
+                            :dependencies `((:id ,u1-id :on :started))))
+                 (on-succ (agent-shell-queue-enqueue-with-spec
+                           :args "on-succ" :buffer "*b2*"
+                           :dependencies `((:id ,u1-id :on :success))))
+                 (on-fail (agent-shell-queue-enqueue-with-spec
+                           :args "on-fail" :buffer "*b2*"
+                           :dependencies `((:id ,u1-id :on :failure))))
+                 (on-comp (agent-shell-queue-enqueue-with-spec
+                           :args "on-comp" :buffer "*b2*"
+                           :dependencies `((:id ,u1-id :on :completed)))))
+            ;; Starting u1 promotes :started only (not :completed)
+            (setf (agent-shell-queue-item-status u1) 'running)
+            (agent-shell-queue--notify-dependents u1 :started)
+            (should (eq 'active (agent-shell-queue-item-status on-start)))
+            (should (eq 'blocked.dep (agent-shell-queue-item-status on-succ)))
+            (should (eq 'blocked.dep (agent-shell-queue-item-status on-fail)))
+            (should (eq 'blocked.dep (agent-shell-queue-item-status on-comp)))
+            ;; Completing u1 via --complete-item runs done-hook, promotes :success and :completed,
+            ;; and marks :failure unmet
+            (agent-shell-queue--complete-item u1 "*b1*")
+            (should (member u1-id done-hook-ids))
+            (should (eq 'active (agent-shell-queue-item-status on-succ)))
+            (should (eq 'active (agent-shell-queue-item-status on-comp)))
+            (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status on-fail)))
+            ;; Abort & incomplete triggers
+            (let* ((u2 (agent-shell-queue-enqueue-with-spec :args "u2" :buffer "*b1*"))
+                   (u2-id (agent-shell-queue-item-id u2))
+                   (on-ab (agent-shell-queue-enqueue-with-spec
+                           :args "on-ab" :buffer "*b2*"
+                           :dependencies `((:id ,u2-id :on :aborted))))
+                   (on-u2-ok (agent-shell-queue-enqueue-with-spec
+                              :args "on-u2-ok" :buffer "*b2*"
+                              :dependencies `((:id ,u2-id :on :success)))))
+              (setf (agent-shell-queue-item-status u2) 'running)
+              (agent-shell-queue-abort u2-id t)
+              (should (eq 'active (agent-shell-queue-item-status on-ab)))
+              (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status on-u2-ok))))
+            ;; Removal transitions downstream blocked.dep to blocked.unmet.dep
+            (let* ((u3 (agent-shell-queue-enqueue-with-spec :args "u3" :buffer "*b1*"))
+                   (u3-id (agent-shell-queue-item-id u3))
+                   (waiter (agent-shell-queue-enqueue-with-spec
+                            :args "waiter" :buffer "*b2*"
+                            :dependencies `((:id ,u3-id :on :success)))))
+              (should (eq 'blocked.dep (agent-shell-queue-item-status waiter)))
+              (agent-shell-queue--remove-item u3-id)
+              (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status waiter))))
+            ;; Unblocking blocked.task preserves blocked.dep when explicit deps unsatisfied
+            (let* ((ext (agent-shell-queue-enqueue-with-spec :args "ext" :buffer "*b3*"))
+                   (ext-id (agent-shell-queue-item-id ext))
+                   (pos-dep (agent-shell-queue-enqueue-with-spec :args "pos-dep" :buffer "*b4*"))
+                   (exp-dep (agent-shell-queue-enqueue-with-spec
+                             :args "exp-dep" :buffer "*b4*"
+                             :dependencies `((:id ,ext-id :on :success))))
+                   (bt (agent-shell-queue-item--make
+                        :id "bt-1" :args "resume" :status 'blocked.task :kind 'prompt :created 1.0)))
+              (setf (agent-shell-queue-item-status pos-dep) 'blocked.dep)
+              (let ((cell (assoc "*b4*" (agent-shell-queue-store-items agent-shell-queue--store))))
+                (setcdr cell (cons bt (cdr cell))))
+              (agent-shell-queue-unblock "bt-1")
+              (should (eq 'active (agent-shell-queue-item-status pos-dep)))
+              (should (eq 'blocked.dep (agent-shell-queue-item-status exp-dep)))))
+        (remove-hook 'agent-shell-queue-item-done-hook hook-fn)))))
+
+(ert-deftest agent-shell-queue/jit-shell-provisioning-and-rebucketing ()
+  "Provisioning spawns/forks/reuses shells, re-buckets before submit, and tracks completion."
+  (agent-shell-queue-test/isolate-no-sub
+    (let* ((dir "/tmp/asq-jit-proj/")
+           (spawned nil)
+           (start-calls nil)
+           (cleared-buf nil)
+           (inserted nil)
+           (src-buf (generate-new-buffer "*asq-src-shell*"))
+           (nofork-buf (generate-new-buffer "*asq-nofork-shell*")))
+      (with-current-buffer src-buf
+        (setq major-mode 'agent-shell-mode
+              default-directory dir)
+        (setq-local agent-shell--state
+                    '((:session (:id . "sess-src-1"))
+                      (:supports-session-fork . t)
+                      (:agent-config . ((:identifier . claude-code)
+                                        (:buffer-name . "Claude Code"))))))
+      (with-current-buffer nofork-buf
+        (setq major-mode 'agent-shell-mode
+              default-directory dir)
+        (setq-local agent-shell--state
+                    '((:session (:id . "sess-nf-1"))
+                      (:supports-session-fork . nil)
+                      (:agent-config . ((:identifier . anthropic)
+                                        (:buffer-name . "Anthropic"))))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'agent-shell--resolved-agent-configs)
+                     (lambda ()
+                       '(((:identifier . anthropic) (:buffer-name . "Anthropic"))
+                         ((:identifier . claude-code) (:buffer-name . "Claude Code")))))
+                    ((symbol-function 'agent-shell--start)
+                     (lambda (&rest args)
+                       (push args start-calls)
+                       (let ((b (generate-new-buffer "*asq-jit-new*")))
+                         (with-current-buffer b
+                           (setq major-mode 'agent-shell-mode
+                                 default-directory (or (plist-get args :cwd) dir)))
+                         (push b spawned)
+                         b)))
+                    ((symbol-function 'agent-shell-insert)
+                     (lambda (&rest args)
+                       (let* ((sbuf (plist-get args :shell-buffer))
+                              (bname (buffer-name sbuf)))
+                         (push (list bname (plist-get args :text)) inserted))))
+                    ((symbol-function 'agent-shell-queue--ensure-subscription) #'ignore))
+            ;; 1. Strategy new with providers re-buckets before submit and completes via --mark-running-done
+            (let* ((item1 (agent-shell-queue-enqueue-with-spec
+                           :args "build project"
+                           :shell-spec `(:strategy new :dir ,dir :providers ("anthropic") :display :background)))
+                   (id1 (agent-shell-queue-item-id item1)))
+              (agent-shell-queue-send-item id1)
+              (let ((pair (agent-shell-queue--item-by-id id1)))
+                (should (not (agent-shell-queue--dir-bucket-p (car pair))))
+                (should (equal (buffer-name (car spawned)) (car pair)))
+                (should (eq 'running (agent-shell-queue-item-status item1)))
+                (should (equal (list (car pair) "build project") (car inserted)))
+                (agent-shell-queue--mark-running-done (car pair))
+                (should (eq 'done (agent-shell-queue-item-status item1)))))
+            ;; 2. Strategy fork wires :fork-session-id
+            (let* ((fork-item (agent-shell-queue-enqueue-with-spec
+                               :args "branch task"
+                               :shell-spec `(:strategy fork :fork-from ,(buffer-name src-buf) :dir ,dir)))
+                   (fid (agent-shell-queue-item-id fork-item)))
+              (agent-shell-queue-send-item fid)
+              (should (equal "sess-src-1" (plist-get (car start-calls) :fork-session-id)))
+              (should (eq 'running (agent-shell-queue-item-status fork-item))))
+            ;; 3. Strategy fork unsupported fails closed as blocked.skip unless :fork-fallback 'new
+            (let* ((fail-fork (agent-shell-queue-enqueue-with-spec
+                               :args "no fork"
+                               :shell-spec `(:strategy fork :fork-from ,(buffer-name nofork-buf) :dir ,dir)))
+                   (fb-fork (agent-shell-queue-enqueue-with-spec
+                             :args "fallback fork"
+                             :shell-spec `(:strategy fork :fork-from ,(buffer-name nofork-buf)
+                                           :fork-fallback new :dir ,dir))))
+              (agent-shell-queue-send-item (agent-shell-queue-item-id fail-fork))
+              (should (eq 'blocked.skip (agent-shell-queue-item-status fail-fork)))
+              (agent-shell-queue-send-item (agent-shell-queue-item-id fb-fork))
+              (should (eq 'running (agent-shell-queue-item-status fb-fork))))
+            ;; 4. Strategy reuse with :context-policy 'fresh clears reused buffer
+            (cl-letf (((symbol-function 'agent-shell-buffers) (lambda () (list src-buf)))
+                      ((symbol-function 'agent-shell-clear) (lambda (b) (setq cleared-buf b))))
+              (let ((reuse-item (agent-shell-queue-enqueue-with-spec
+                                 :args "fresh task"
+                                 :shell-spec `(:strategy reuse :dir ,dir :context-policy fresh))))
+                (agent-shell-queue-send-item (agent-shell-queue-item-id reuse-item))
+                (should (eq src-buf cleared-buf))
+                (should (equal (buffer-name src-buf)
+                               (car (agent-shell-queue--item-by-id
+                                     (agent-shell-queue-item-id reuse-item))))))))
+        (when (buffer-live-p src-buf) (kill-buffer src-buf))
+        (when (buffer-live-p nofork-buf) (kill-buffer nofork-buf))
+        (seq-do (lambda (b) (when (buffer-live-p b) (kill-buffer b))) spawned)))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; agent-shell-queue--item-by-id
 

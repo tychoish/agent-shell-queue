@@ -346,6 +346,18 @@ and renames it to match TARGET-SHELL."
 (declare-function yaml-mode "yaml-mode")
 (declare-function json-pretty-print-buffer "json")
 (declare-function agent-shell-menu--session-shell-buffer "agent-shell-menu")
+(declare-function agent-shell--resolved-agent-configs "agent-shell")
+(declare-function agent-shell--start "agent-shell")
+(declare-function agent-shell-buffers "agent-shell")
+(declare-function agent-shell-clear "agent-shell")
+
+(defcustom agent-shell-queue-shell-creator-function nil
+  "Optional custom function to provision a new shell buffer.
+Called with (DIR PROVIDERS DISPLAY FORK-SESSION-ID CONFIG).
+When nil, `agent-shell--start' or `agent-shell-new-shell' is used."
+  :type '(choice (const :tag "Default agent-shell" nil)
+                 function)
+  :group 'agent-shell-queue)
 
 ;; Macros
 
@@ -581,7 +593,9 @@ nil BUF-OR-NIL (unassigned) always accepts any kind.  Returns t on success."
   reenqueued-as
   delay-before
   delay-after
-  proposal)
+  proposal
+  dependencies
+  shell-spec)
 
 (autoload 'agent-shell-queue--assert-proposal-released "agent-shell-queue-proposals")
 (autoload 'agent-shell-queue--assert-proposal-copyable "agent-shell-queue-proposals")
@@ -783,13 +797,16 @@ Optional BACKGROUND, DELAY-BEFORE, and DELAY-AFTER configure task settings."
    (list (read-string "Prompt: ")
          (read-directory-name "Directory queue: ")
          current-prefix-arg))
-  (with-agent-shell-queue
-    (let* ((canon-dir (agent-shell-queue--canonicalize-dir dir))
-           (bucket (agent-shell-queue--bucket-for-dir canon-dir))
-           (item (agent-shell-queue--make-item prompt background 'prompt delay-before delay-after)))
-      (setf (agent-shell-queue-item-directory item) canon-dir)
-      (agent-shell-queue--add-item-to-bucket bucket item)
-      item)))
+  (let ((item (agent-shell-queue-enqueue-with-spec
+               :args prompt
+               :dir dir
+               :shell-spec (list :strategy 'new
+                                 :dir (agent-shell-queue--canonicalize-dir dir))
+               :background background
+               :delay-before delay-before
+               :delay-after delay-after)))
+    (agent-shell-queue--dispatch-ready-item item)
+    item))
 
 ;;; Execution Control
 
@@ -1171,8 +1188,10 @@ the session queue is paused until the mode changes.")
     (seq-map #'string-trim-right))
    "\n"))
 
-(defun agent-shell-queue--make-item (prompt &optional background kind delay-before delay-after)
-  "Return new active item for PROMPT, BACKGROUND, KIND, and delays."
+(defun agent-shell-queue--make-item (prompt &optional background kind delay-before delay-after dependencies shell-spec)
+  "Return new active item for PROMPT with optional queue options.
+BACKGROUND, KIND, DELAY-BEFORE, DELAY-AFTER, DEPENDENCIES, and
+SHELL-SPEC configure the created item."
   (agent-shell-queue-item--make
    :id (agent-shell-queue--gen-id)
    :args (agent-shell-queue--clean-args prompt)
@@ -1181,7 +1200,9 @@ the session queue is paused until the mode changes.")
    :background background
    :created (float-time)
    :delay-before delay-before
-   :delay-after delay-after))
+   :delay-after delay-after
+   :dependencies dependencies
+   :shell-spec shell-spec))
 
 ;; Local utilities
 
@@ -1393,6 +1414,191 @@ Registers a `turn-complete' subscription on BUF if one is not already active."
       (agent-shell-queue--add-item-to-bucket (buffer-name buf) item)
       (agent-shell-queue--ensure-subscription buf)
       item)))
+
+(defconst agent-shell-queue--valid-dependency-triggers
+  '(:success :failure :aborted :started :completed)
+  "Valid `:on' trigger symbols for queue item dependencies.")
+
+(defun agent-shell-queue--dag-dfs (node new-id proposed-deps visited rec-stack)
+  "Traverse dependency graph from NODE to detect cycles.
+NEW-ID is the item being enqueued with PROPOSED-DEPS.
+VISITED and REC-STACK are equal-keyed hash tables."
+  (setf (map-elt rec-stack node) t)
+  (setf (map-elt visited node) t)
+  (let ((deps (if (equal node new-id)
+                  (seq-map (lambda (d) (plist-get d :id)) proposed-deps)
+                (when-let* ((pair (agent-shell-queue--item-by-id node))
+                            (item (cdr pair)))
+                  (seq-map (lambda (d) (plist-get d :id))
+                           (agent-shell-queue-item-dependencies item))))))
+    (seq-do (lambda (dep)
+              (cond
+               ((map-elt rec-stack dep)
+                (user-error "Cyclic dependency detected: %s -> %s" node dep))
+               ((not (map-elt visited dep))
+                (agent-shell-queue--dag-dfs
+                 dep new-id proposed-deps visited rec-stack))))
+            deps))
+  (map-delete rec-stack node))
+
+(defun agent-shell-queue--validate-no-cycle-p (new-id proposed-deps)
+  "Return non-nil if PROPOSED-DEPS for NEW-ID do not introduce a cycle.
+Signals `user-error' on missing targets, unknown triggers, or cycles."
+  (let ((visited (make-hash-table :test #'equal))
+        (rec-stack (make-hash-table :test #'equal)))
+    (seq-do (lambda (dep)
+              (unless (and (listp dep) (stringp (plist-get dep :id)))
+                (user-error "Invalid dependency spec: %S" dep))
+              (let ((dep-id (plist-get dep :id))
+                    (on (plist-get dep :on)))
+                (unless (memq on agent-shell-queue--valid-dependency-triggers)
+                  (user-error "Unknown dependency trigger: %S" on))
+                (unless (or (equal dep-id new-id)
+                            (agent-shell-queue--item-by-id dep-id))
+                  (user-error "Unknown dependency target: %s" dep-id))))
+            proposed-deps)
+    (agent-shell-queue--dag-dfs new-id new-id proposed-deps visited rec-stack)
+    t))
+
+(defun agent-shell-queue--dependency-satisfied-p (dep)
+  "Return non-nil when single dependency plist DEP is satisfied."
+  (when-let* ((dep-id (plist-get dep :id))
+              (on (plist-get dep :on))
+              (pair (agent-shell-queue--item-by-id dep-id))
+              (target (cdr pair)))
+    (let ((status (agent-shell-queue-item-status target))
+          (outcome (agent-shell-queue-item-outcome target)))
+      (pcase on
+        (:started
+         (or (memq status '(running interjecting))
+             (and (memq status '(done aborted incomplete))
+                  (not (eq outcome 'rejected)))))
+        (:success (and (eq status 'done)
+                       (not (memq outcome '(aborted canceled interrupted error rejected failure)))))
+        (:failure (or (eq status 'incomplete)
+                      (and (eq status 'done)
+                           (memq outcome '(error rejected failure)))))
+        (:aborted (or (eq status 'aborted)
+                      (and (eq status 'done)
+                           (memq outcome '(aborted canceled interrupted)))))
+        (:completed (memq status '(done incomplete aborted)))))))
+
+(defun agent-shell-queue--dependencies-satisfied-p (item)
+  "Return non-nil when all declared dependencies on ITEM are satisfied."
+  (let ((deps (agent-shell-queue-item-dependencies item)))
+    (or (null deps)
+        (seq-every-p #'agent-shell-queue--dependency-satisfied-p deps))))
+
+(defun agent-shell-queue--dispatch-pending-item (id)
+  "Dispatch pending item ID if it is still `active' and unpaused."
+  (when-let* ((pair (agent-shell-queue--item-by-id id))
+              (bucket (car pair))
+              (item (cdr pair)))
+    (when (and (eq (agent-shell-queue-item-status item) 'active)
+               (not (member id (agent-shell-queue-queue-editing-ids agent-shell-queue--queue)))
+               (not (member bucket (agent-shell-queue-queue-session-paused agent-shell-queue--queue)))
+               (not (agent-shell-queue--halted-on-abort-p bucket))
+               (agent-shell-queue--dependencies-satisfied-p item))
+      (agent-shell-queue-send-item id))))
+
+(defun agent-shell-queue--dispatch-ready-item (item)
+  "Schedule dispatch for newly ready ITEM across live or pending buckets."
+  (when-let* ((id (agent-shell-queue-item-id item))
+              (pair (agent-shell-queue--item-by-id id))
+              (bucket (car pair))
+              (spec (agent-shell-queue-item-shell-spec item)))
+    (if-let* ((buf (get-buffer bucket)))
+        (when (buffer-live-p buf)
+          (agent-shell-queue--send-next-for-buffer buf))
+      (when (or (agent-shell-queue--dir-bucket-p bucket)
+                (and spec (not (eq (plist-get spec :strategy) 'unassigned))))
+        (let ((delay-before (agent-shell-queue-item-delay-before item)))
+          (if (and delay-before (> delay-before 0)
+                   (not (member id agent-shell-queue--pre-dispatch-waited-ids)))
+              (progn
+                (push id agent-shell-queue--pre-dispatch-waited-ids)
+                (agent-shell-queue--start-pause-delay
+                 bucket delay-before "Pre-dispatch delay"
+                 (lambda () (agent-shell-queue--dispatch-pending-item id))))
+            (run-with-timer 0 nil #'agent-shell-queue--dispatch-pending-item id)))))))
+
+(defun agent-shell-queue--notify-dependents (item event)
+  "Notify all items dependent on ITEM that EVENT has occurred.
+EVENT is `:started', `:success', `:failure', `:aborted', or `:removed'."
+  (let* ((id (agent-shell-queue-item-id item))
+         (terminal-p (memq event '(:success :failure :aborted :removed)))
+         (all-items (seq-mapcat #'cdr (agent-shell-queue-store-items agent-shell-queue--store))))
+    (seq-do
+     (lambda (other)
+       (let ((deps (agent-shell-queue-item-dependencies other)))
+         (when (and (eq (agent-shell-queue-item-status other) 'blocked.dep)
+                    (seq-some (lambda (dep) (equal (plist-get dep :id) id)) deps))
+           (cond
+            ((eq event :removed)
+             (setf (agent-shell-queue-item-status other) 'blocked.unmet.dep))
+            ((agent-shell-queue--dependencies-satisfied-p other)
+             (setf (agent-shell-queue-item-status other) 'active)
+             (agent-shell-queue--dispatch-ready-item other))
+            ((and terminal-p
+                  (seq-some (lambda (dep)
+                              (and (equal (plist-get dep :id) id)
+                                   (not (agent-shell-queue--dependency-satisfied-p dep))))
+                            deps))
+             (setf (agent-shell-queue-item-status other) 'blocked.unmet.dep))))))
+     all-items)))
+
+;;;###autoload
+(cl-defun agent-shell-queue-enqueue-with-spec
+    (&key args buffer dir dependencies shell-spec kind background
+          delay-before delay-after from-id executor skip-kind-validation)
+  "Enqueue a task with ARGS, optional DEPENDENCIES, and SHELL-SPEC.
+BUFFER may be a live buffer or buffer name; DIR sets the working directory.
+KIND, BACKGROUND, DELAY-BEFORE, DELAY-AFTER, FROM-ID, EXECUTOR, and
+SKIP-KIND-VALIDATION configure task properties.  Validates dependencies
+synchronously and sets initial status to `blocked.dep' when any
+dependency is not yet satisfied."
+  (with-agent-shell-queue
+    (let* ((eff-kind (or kind 'prompt))
+           (buf (cond
+                 ((bufferp buffer) (and (buffer-live-p buffer) buffer))
+                 ((stringp buffer) (get-buffer buffer))))
+           (raw-dir (or dir
+                        (plist-get shell-spec :dir)
+                        (and buf (buffer-local-value 'default-directory buf))))
+           (canon-dir (when raw-dir (agent-shell-queue--canonicalize-dir raw-dir)))
+           (strategy (plist-get shell-spec :strategy))
+           (bucket (cond
+                    (buf (buffer-name buf))
+                    ((and (stringp buffer) (not (string-empty-p buffer))) buffer)
+                    ((eq strategy 'unassigned) agent-shell-queue--unassigned-key)
+                    (canon-dir (agent-shell-queue--bucket-for-dir canon-dir))
+                    (t agent-shell-queue--unassigned-key)))
+           (item (agent-shell-queue--make-item
+                  (or args "") background eff-kind delay-before delay-after
+                  dependencies shell-spec)))
+      (when (and buf (not skip-kind-validation) (not (eq eff-kind 'workflow)))
+        (agent-shell-queue--validate-kind-for-buffer eff-kind buf))
+      (when dependencies
+        (agent-shell-queue--validate-no-cycle-p
+         (agent-shell-queue-item-id item) dependencies))
+      (when canon-dir
+        (setf (agent-shell-queue-item-directory item) canon-dir))
+      (when executor
+        (setf (agent-shell-queue-item-executor item) executor))
+      (when (and from-id (not (string-empty-p from-id)))
+        (setf (agent-shell-queue-item-reenqueued-from item) from-id)
+        (when-let* ((old-pair (agent-shell-queue--item-by-id from-id))
+                    (old-item (cdr old-pair)))
+          (setf (agent-shell-queue-item-reenqueued-as old-item)
+                (append (agent-shell-queue-item-reenqueued-as old-item)
+                        (list (agent-shell-queue-item-id item))))))
+      (unless (agent-shell-queue--dependencies-satisfied-p item)
+        (setf (agent-shell-queue-item-status item) 'blocked.dep))
+      (agent-shell-queue--add-item-to-bucket bucket item)
+      (when (and buf (or (not (eq eff-kind 'workflow))
+                       (agent-shell-queue--agent-shell-buffer-p buf)))
+        (agent-shell-queue--ensure-subscription buf))
+      item)))
 ;; Prompt capture helpers
 
 (defun agent-shell-queue-add-unassigned (prompt &optional background delay-before delay-after)
@@ -1424,18 +1630,20 @@ Always logs the removed item's prompt to *Messages*."
           (seq-remove (lambda (pair) (agent-shell-queue--wait-timer-id-matches-p id pair))
                       agent-shell-queue--wait-timers)))
   (when-let* ((found (agent-shell-queue--item-by-id id)))
-    (message "agent-shell-queue: removed %s [%s]: %s"
-             id (car found)
-             (agent-shell-queue-item-args (cdr found))))
-  (let ((before-names (seq-map #'car (agent-shell-queue-store-items agent-shell-queue--store))))
-    (seq-do (lambda (it)
-              (setcdr it (seq-remove (lambda (item) (agent-shell-queue--item-id-matches-p id item)) (cdr it))))
-            (agent-shell-queue-store-items agent-shell-queue--store))
-    (setf (agent-shell-queue-store-items agent-shell-queue--store)
-          (seq-remove #'agent-shell-queue--bucket-empty-p (agent-shell-queue-store-items agent-shell-queue--store)))
-    (seq-do #'agent-shell-queue--drop-subscription
-            (seq-remove (lambda (it) (assoc it (agent-shell-queue-store-items agent-shell-queue--store)))
-                        before-names)))
+    (let ((removed-item (cdr found))
+          (before-names (seq-map #'car (agent-shell-queue-store-items agent-shell-queue--store))))
+      (message "agent-shell-queue: removed %s [%s]: %s"
+               id (car found)
+               (agent-shell-queue-item-args removed-item))
+      (seq-do (lambda (it)
+                (setcdr it (seq-remove (lambda (item) (agent-shell-queue--item-id-matches-p id item)) (cdr it))))
+              (agent-shell-queue-store-items agent-shell-queue--store))
+      (setf (agent-shell-queue-store-items agent-shell-queue--store)
+            (seq-remove #'agent-shell-queue--bucket-empty-p (agent-shell-queue-store-items agent-shell-queue--store)))
+      (seq-do #'agent-shell-queue--drop-subscription
+              (seq-remove (lambda (it) (assoc it (agent-shell-queue-store-items agent-shell-queue--store)))
+                          before-names))
+      (agent-shell-queue--notify-dependents removed-item :removed)))
   (agent-shell-queue--save))
 
 (defun agent-shell-queue--confirm-remove (item)
@@ -1480,7 +1688,8 @@ For blocked.task, cascades active to subsequent blocked.dep items."
                    (items (cdr cell))
                    (idx (cl-position id items :key #'agent-shell-queue-item-id :test #'equal)))
          (seq-do (lambda (it)
-                   (when (eq (agent-shell-queue-item-status it) 'blocked.dep)
+                   (when (and (eq (agent-shell-queue-item-status it) 'blocked.dep)
+                              (agent-shell-queue--dependencies-satisfied-p it))
                      (setf (agent-shell-queue-item-status it) 'active)))
                  (seq-take-while
                   (lambda (it) (not (eq (agent-shell-queue-item-status it) 'blocked.task)))
@@ -1659,6 +1868,8 @@ When FORCE is non-nil, do not ask for confirmation."
         (agent-shell-interrupt t)))
     (setf (agent-shell-queue-item-status item) 'aborted
           (agent-shell-queue-item-outcome item) 'canceled)
+    (run-hook-with-args 'agent-shell-queue-item-failed-hook buf-name item :aborted)
+    (agent-shell-queue--notify-dependents item :aborted)
     (agent-shell-queue--insert-resume-task buf-name item)
     (agent-shell-queue--pause-and-save buf-name)))
 
@@ -1780,6 +1991,8 @@ When NO-INTERRUPT is non-nil, the shell is already unavailable."
           (seq-remove (lambda (entry) (equal (car entry) id))
                       agent-shell-queue--response-start-positions))
     (agent-shell-queue--append-done-log buf-name item)
+    (run-hook-with-args 'agent-shell-queue-item-failed-hook buf-name item :aborted)
+    (agent-shell-queue--notify-dependents item :aborted)
     (agent-shell-queue--insert-resume-task buf-name item)
     (agent-shell-queue--pause-and-save buf-name)))
 
@@ -1873,15 +2086,12 @@ pause; otherwise `agent-shell-queue-default-pause-delay', otherwise 0."
       agent-shell-queue-default-pause-delay
       0))
 
-(defun agent-shell-queue--complete-item (item buf-name)
+(defun agent-shell-queue--complete-item (item buf-name &optional outcome)
   "Mark ITEM in BUF-NAME as done and trigger the next dispatch cycle.
-Records completion time, appends to the done log, persists state,
-refreshes the queue buffer, fires the empty-queue alert if warranted,
-and dispatches the next item for BUF-NAME if the buffer is still live,
-honoring `delay-after' or `agent-shell-queue-default-pause-delay'."
-  (setf (agent-shell-queue-item-completed item) (float-time))
-  (setf (agent-shell-queue-item-status item) 'done)
-  (agent-shell-queue--append-done-log buf-name item)
+OUTCOME defaults to `success'.  Delegates terminal transition and hook
+execution to `agent-shell-queue--mark-item-done', then saves, refreshes,
+and dispatches the next item for BUF-NAME if the buffer is still live."
+  (agent-shell-queue--mark-item-done buf-name item (or outcome 'success))
   (agent-shell-queue--save)
   (agent-shell-queue--refresh-buffer)
   (agent-shell-queue--alert-if-empty)
@@ -1970,25 +2180,215 @@ feedback (see `agent-shell-queue-stall-timeout')."
     (run-with-timer agent-shell-queue-stall-timeout nil
                      #'agent-shell-queue--check-stall id)))
 
+(defun agent-shell-queue--resolve-agent-config (providers)
+  "Resolve PROVIDERS list or symbol into an `agent-shell' config alist."
+  (when providers
+    (let* ((items (if (listp providers) providers (list providers)))
+           (first (car items))
+           (configs (when (fboundp 'agent-shell--resolved-agent-configs)
+                      (ignore-errors (agent-shell--resolved-agent-configs)))))
+      (cond
+       ((and (listp first) (consp (car first))) first)
+       ((and (symbolp first) (fboundp first)) (funcall first))
+       (t
+        (let ((id-str (format "%s" first)))
+          (or (seq-find (lambda (c)
+                          (or (equal (format "%s" (map-elt c :identifier)) id-str)
+                              (string-equal-ignore-case
+                               (or (map-elt c :mode-line-name) "") id-str)
+                              (string-equal-ignore-case
+                               (or (map-elt c :buffer-name) "") id-str)))
+                        configs)
+              (when (fboundp 'agent-shell-make-agent-config)
+                (agent-shell-make-agent-config
+                 :identifier (intern id-str)
+                 :buffer-name (capitalize id-str))))))))))
+
+(defun agent-shell-queue--buffer-matches-providers-p (buf providers)
+  "Return non-nil when BUF matches at least one entry in PROVIDERS."
+  (if (null providers)
+      t
+    (let* ((wanted (seq-map (lambda (p) (format "%s" p))
+                            (if (listp providers) providers (list providers))))
+           (cfg (and (fboundp 'agent-shell-get-config) (agent-shell-get-config buf)))
+           (ident (and cfg (map-elt cfg :identifier))))
+      (and ident (member (format "%s" ident) wanted)))))
+
+(defun agent-shell-queue--find-reusable-shell (dir providers)
+  "Return an existing live `agent-shell' buffer for DIR matching PROVIDERS."
+  (when (fboundp 'agent-shell-buffers)
+    (let* ((canon-dir (agent-shell-queue--canonicalize-dir dir))
+           (candidates
+            (seq-filter
+             (lambda (buf)
+               (and (buffer-live-p buf)
+                    (equal (agent-shell-queue--canonicalize-dir
+                            (buffer-local-value 'default-directory buf))
+                           canon-dir)
+                    (agent-shell-queue--buffer-matches-providers-p buf providers)))
+             (agent-shell-buffers))))
+      (or (seq-find (lambda (b) (not (agent-shell-queue--buffer-busy-p b))) candidates)
+          (car candidates)))))
+
+(defun agent-shell-queue--apply-display-policy (buf display)
+  "Apply DISPLAY policy (:foreground, :display, or :background) to BUF."
+  (when (and (buffer-live-p buf) (not noninteractive))
+    (pcase display
+      (:foreground (pop-to-buffer buf))
+      (:display (display-buffer buf))
+      (_ nil))))
+
+(defun agent-shell-queue--spawn-shell (dir providers display fork-session-id config item-id)
+  "Spawn a new `agent-shell' buffer in DIR using CONFIG or PROVIDERS.
+DISPLAY controls visibility; FORK-SESSION-ID forks an existing session.
+ITEM-ID is appended to default `agent-shell-new-shell' buffer names."
+  (let* ((canon-dir (agent-shell-queue--canonicalize-dir dir))
+         (before-bufs (when (fboundp 'agent-shell-buffers) (agent-shell-buffers)))
+         (default-directory canon-dir)
+         (buf (cond
+               (agent-shell-queue-shell-creator-function
+                (funcall agent-shell-queue-shell-creator-function
+                         canon-dir providers display fork-session-id config))
+               ((and (or config fork-session-id) (fboundp 'agent-shell--start))
+                (agent-shell--start :config (or config
+                                                (agent-shell-queue--resolve-agent-config providers))
+                                    :cwd canon-dir
+                                    :session-strategy 'new
+                                    :fork-session-id fork-session-id
+                                    :new-session t
+                                    :no-focus t))
+               (t
+                (agent-shell-queue--pick-shell-for-directory canon-dir item-id)))))
+    (unless (and (bufferp buf) (buffer-live-p buf))
+      (setq buf (when (fboundp 'agent-shell-buffers)
+                  (seq-find (lambda (b) (not (memq b before-bufs)))
+                            (agent-shell-buffers)))))
+    (when (buffer-live-p buf)
+      (agent-shell-queue--apply-display-policy buf display))
+    buf))
+
+(defun agent-shell-queue--resolve-fork-source (fork-from)
+  "Resolve FORK-FROM (buffer name or queue item ID) to a live buffer."
+  (when (and (stringp fork-from) (not (string-empty-p fork-from)))
+    (or (get-buffer fork-from)
+        (when-let* ((pair (agent-shell-queue--item-by-id fork-from)))
+          (get-buffer (car pair))))))
+
+(defun agent-shell-queue--provision-shell (item &optional bucket-name)
+  "Provision or reuse a shell buffer for ITEM in BUCKET-NAME.
+Returns (BUF . REUSED-P), or nil when provisioning fails or is deferred."
+  (let* ((spec (agent-shell-queue-item-shell-spec item))
+         (strategy (or (plist-get spec :strategy)
+                       (when (and bucket-name (agent-shell-queue--dir-bucket-p bucket-name))
+                         'new)))
+         (target-dir (or (plist-get spec :dir)
+                         (agent-shell-queue-item-directory item)
+                         (and bucket-name (agent-shell-queue--dir-from-bucket bucket-name))
+                         default-directory))
+         (providers (plist-get spec :providers))
+         (display (plist-get spec :display))
+         (item-id (agent-shell-queue-item-id item)))
+    (pcase strategy
+      ('unassigned nil)
+      ('reuse
+       (if-let* ((existing (or (and bucket-name (get-buffer bucket-name)
+                                    (agent-shell-queue--agent-shell-buffer-p
+                                     (get-buffer bucket-name))
+                                    (get-buffer bucket-name))
+                               (agent-shell-queue--find-reusable-shell target-dir providers))))
+           (progn
+             (agent-shell-queue--apply-display-policy existing display)
+             (cons existing t))
+         (when-let* ((buf (agent-shell-queue--spawn-shell
+                           target-dir providers display nil
+                           (agent-shell-queue--resolve-agent-config providers)
+                           item-id)))
+           (cons buf nil))))
+      ('fork
+       (let* ((src-buf (agent-shell-queue--resolve-fork-source
+                        (plist-get spec :fork-from)))
+              (state (and (buffer-live-p src-buf)
+                          (buffer-local-value 'agent-shell--state src-buf)))
+              (session-id (and state (map-nested-elt state '(:session :id))))
+              (supports-fork (and state (map-elt state :supports-session-fork)))
+              (cfg (or (agent-shell-queue--resolve-agent-config providers)
+                       (and state (map-elt state :agent-config)))))
+         (cond
+          ((and (buffer-live-p src-buf) session-id supports-fork)
+           (when-let* ((buf (agent-shell-queue--spawn-shell
+                             target-dir providers display session-id cfg item-id)))
+             (cons buf nil)))
+          ((eq (plist-get spec :fork-fallback) 'new)
+           (when-let* ((buf (agent-shell-queue--spawn-shell
+                             target-dir providers display nil cfg item-id)))
+             (cons buf nil)))
+          (t
+           (setf (agent-shell-queue-item-status item) 'blocked.skip)
+           (agent-shell-queue--alert
+            (format "Cannot fork session for %s; marked blocked.skip" item-id)
+            :title "agent-shell-queue: fork unsupported"
+            :category 'agent-shell-queue
+            :severity 'high)
+           (agent-shell-queue--save)
+           (agent-shell-queue--refresh-buffer)
+           nil))))
+      ('new
+       (when-let* ((buf (agent-shell-queue--spawn-shell
+                         target-dir providers display nil
+                         (agent-shell-queue--resolve-agent-config providers)
+                         item-id)))
+         (cons buf nil)))
+      (_
+       (when (and bucket-name (agent-shell-queue--dir-bucket-p bucket-name))
+         (when-let* ((buf (agent-shell-queue--spawn-shell
+                           target-dir providers display nil
+                           (agent-shell-queue--resolve-agent-config providers)
+                           item-id)))
+           (cons buf nil)))))))
+
+(defun agent-shell-queue--rebucket-item (item old-bucket new-bucket)
+  "Move ITEM from OLD-BUCKET to NEW-BUCKET in the live store."
+  (let ((id (agent-shell-queue-item-id item)))
+    (when-let* ((old-cell (assoc old-bucket (agent-shell-queue-store-items agent-shell-queue--store))))
+      (setcdr old-cell (seq-remove (lambda (it) (agent-shell-queue--item-id-matches-p id it))
+                                   (cdr old-cell))))
+    (setf (agent-shell-queue-store-items agent-shell-queue--store)
+          (seq-remove #'agent-shell-queue--bucket-empty-p
+                      (agent-shell-queue-store-items agent-shell-queue--store)))
+    (agent-shell-queue--add-item-to-bucket new-bucket item)
+    (unless (assoc old-bucket (agent-shell-queue-store-items agent-shell-queue--store))
+      (agent-shell-queue--drop-subscription old-bucket))))
+
 (defun agent-shell-queue-send-item (id)
   "Send item with ID to target buffer, marking it as running.
 Items flagged as background are wrapped with
 `agent-shell-queue-background-prefix'.  The item transitions to done when
-the buffer's turn-complete event fires.  Running and done items are not
-persisted across sessions.  If the item has a non-nil executor field, it
-is called as (funcall executor item args) instead of normal kind dispatch."
+the buffer's turn-complete event fires.  If the item has a non-nil executor
+field, it is called as (funcall executor item args) instead of kind dispatch."
   (when-let* ((pair (agent-shell-queue--item-by-id id)))
     (agent-shell-queue--assert-proposal-released (cdr pair) (car pair))
     (let* ((bucket-name (car pair))
            (item (cdr pair))
+           (spec (agent-shell-queue-item-shell-spec item))
+           (strategy (plist-get spec :strategy))
            (dir-queue-p (agent-shell-queue--dir-bucket-p bucket-name))
-           (target-dir (or (agent-shell-queue-item-directory item)
-                           (agent-shell-queue--dir-from-bucket bucket-name)))
-           (buf (if dir-queue-p
-                    (agent-shell-queue--pick-shell-for-directory target-dir id)
-                  (get-buffer bucket-name)))
+           (live-bucket-buf (get-buffer bucket-name))
+           (needs-provision-p
+            (or dir-queue-p
+                (and spec
+                     (not (eq strategy 'unassigned))
+                     (or (not (buffer-live-p live-bucket-buf))
+                         (memq strategy '(new fork))))))
+           (provisioned (when needs-provision-p
+                          (agent-shell-queue--provision-shell item bucket-name)))
+           (buf (if needs-provision-p
+                    (car-safe provisioned)
+                  live-bucket-buf))
+           (reused-p (cdr-safe provisioned))
            (target-buf-name (and (buffer-live-p buf) (buffer-name buf))))
       (cond
+       ((and needs-provision-p (eq (agent-shell-queue-item-status item) 'blocked.skip))
+        nil)
        ((not (buffer-live-p buf))
         (message "agent-shell-queue: cannot dispatch — target shell %s is gone; use t/T to reassign"
                  bucket-name))
@@ -2003,21 +2403,41 @@ is called as (funcall executor item args) instead of normal kind dispatch."
        (t
         (condition-case err
             (progn
-              (setf (agent-shell-queue-item-status item) 'running)
-              (setf (agent-shell-queue-item-dispatched item) (float-time))
-              (when dir-queue-p
-                (agent-shell-queue--ensure-subscription buf))
-              (agent-shell-queue--schedule-stall-check id)
-              (agent-shell-queue--save)
-              (agent-shell-queue--refresh-buffer)
-              (if (agent-shell-queue-item-executor item)
-                  (funcall (agent-shell-queue-item-executor item)
-                           item
-                           (agent-shell-queue-item-args item))
-                (if-let* ((type (agent-shell-queue--type-for-kind
-                                 (agent-shell-queue-item-kind item))))
-                    (funcall (agent-shell-queue-item-type-dispatch-fn type) item (or target-buf-name bucket-name))
-                  (agent-shell-queue--default-executor item (agent-shell-queue-item-args item)))))
+              (when (not (equal target-buf-name bucket-name))
+                (agent-shell-queue--rebucket-item item bucket-name target-buf-name))
+              (agent-shell-queue--ensure-subscription buf)
+              (if (and reused-p
+                       (memq (plist-get spec :context-policy) '(fresh clear-before))
+                       (not (fboundp 'agent-shell-clear)))
+                  (let* ((clear-cmd (agent-shell-queue--get-clear-command buf))
+                         (clear-item (agent-shell-queue--make-item clear-cmd nil 'prompt))
+                         (cell (assoc target-buf-name
+                                      (agent-shell-queue-store-items agent-shell-queue--store)))
+                         (updated-spec (plist-put (copy-sequence spec) :context-policy 'continue)))
+                    (setf (agent-shell-queue-item-shell-spec item) updated-spec)
+                    (when cell
+                      (setcdr cell (cons clear-item (cdr cell))))
+                    (agent-shell-queue-send-item (agent-shell-queue-item-id clear-item)))
+                (when (and reused-p
+                           (memq (plist-get spec :context-policy) '(fresh clear-before))
+                           (fboundp 'agent-shell-clear))
+                  (agent-shell-clear buf))
+                (setf (agent-shell-queue-item-status item) 'running)
+                (setf (agent-shell-queue-item-dispatched item) (float-time))
+                (agent-shell-queue--notify-dependents item :started)
+                (agent-shell-queue--schedule-stall-check id)
+                (agent-shell-queue--save)
+                (agent-shell-queue--refresh-buffer)
+                (if (agent-shell-queue-item-executor item)
+                    (funcall (agent-shell-queue-item-executor item)
+                             item
+                             (agent-shell-queue-item-args item))
+                  (if-let* ((type (agent-shell-queue--type-for-kind
+                                   (agent-shell-queue-item-kind item))))
+                      (funcall (agent-shell-queue-item-type-dispatch-fn type)
+                               item (or target-buf-name bucket-name))
+                    (agent-shell-queue--default-executor
+                     item (agent-shell-queue-item-args item))))))
           (error
            (agent-shell-queue--handle-stale-item id (or target-buf-name bucket-name) err))))))))
 (defun agent-shell-queue--collect-visible-response-text (sbuf start-pos)
@@ -2172,13 +2592,23 @@ Fires pre-end alert if `agent-shell-queue-alert-before-pause-end' is set."
   "Hook run when a queue item transitions to done status.
 Each function is called with two arguments: BUF-NAME and ITEM.")
 
+(defvar agent-shell-queue-item-failed-hook nil
+  "Hook run when a queue item transitions to aborted or incomplete.
+Each function is called with three arguments: BUF-NAME, ITEM, and EVENT.")
+
 (defun agent-shell-queue--mark-item-done (buf-name item outcome)
   "Record ITEM in BUF-NAME as done with OUTCOME and run the done hook."
   (setf (agent-shell-queue-item-completed item) (float-time))
   (setf (agent-shell-queue-item-status item) 'done)
   (setf (agent-shell-queue-item-outcome item) outcome)
   (agent-shell-queue--append-done-log buf-name item)
-  (run-hook-with-args 'agent-shell-queue-item-done-hook buf-name item))
+  (run-hook-with-args 'agent-shell-queue-item-done-hook buf-name item)
+  (agent-shell-queue--notify-dependents
+   item
+   (cond
+    ((memq outcome '(error rejected failure)) :failure)
+    ((memq outcome '(aborted canceled interrupted)) :aborted)
+    (t :success))))
 
 (defun agent-shell-queue--mark-running-done (buf-name)
   "Mark running items for BUF-NAME as done, recording completion time.
@@ -2229,15 +2659,21 @@ Returns the list of items marked done."
   "Mark any running items for BUF-NAME as incomplete and pause the session queue.
 Called when the shell buffer exits or is killed while a task was in flight.
 The queue must be manually resumed via `agent-shell-queue-session-resume'."
-  (when (thread-last (cdr (assoc buf-name (agent-shell-queue-store-items agent-shell-queue--store)))
-                     (seq-map (lambda (it)
-                                (when (eq (agent-shell-queue-item-status it) 'running)
-                                  (setf (agent-shell-queue-item-completed it) (float-time))
-                                  (setf (agent-shell-queue-item-status it) 'incomplete)
-                                  (setf (agent-shell-queue-item-outcome it) 'interrupted)
-                                  t)))
-                     (seq-filter #'identity))
-    (cl-pushnew buf-name (agent-shell-queue-queue-session-paused agent-shell-queue--queue) :test #'equal))
+  (let (incomplete-items)
+    (when (thread-last (cdr (assoc buf-name (agent-shell-queue-store-items agent-shell-queue--store)))
+                       (seq-map (lambda (it)
+                                  (when (eq (agent-shell-queue-item-status it) 'running)
+                                    (setf (agent-shell-queue-item-completed it) (float-time))
+                                    (setf (agent-shell-queue-item-status it) 'incomplete)
+                                    (setf (agent-shell-queue-item-outcome it) 'interrupted)
+                                    (push it incomplete-items)
+                                    t)))
+                       (seq-filter #'identity))
+      (cl-pushnew buf-name (agent-shell-queue-queue-session-paused agent-shell-queue--queue) :test #'equal)
+      (seq-do (lambda (it)
+                (run-hook-with-args 'agent-shell-queue-item-failed-hook buf-name it :failure)
+                (agent-shell-queue--notify-dependents it :failure))
+              (nreverse incomplete-items))))
   (agent-shell-queue--save)
   (agent-shell-queue--refresh-buffer))
 
@@ -2396,16 +2832,8 @@ No-op when BUF's session is paused."
 (defun agent-shell-queue--enqueue-args (args kind buf)
   "Enqueue ARGS as a KIND item targeting BUF (nil = unassigned bucket).
 Return the new item."
-  (with-agent-shell-queue
-    (let ((item (agent-shell-queue--make-item args nil kind)))
-      (if buf
-          (progn
-            (setf (agent-shell-queue-item-directory item)
-                  (buffer-local-value 'default-directory buf))
-            (agent-shell-queue--add-item-to-bucket (buffer-name buf) item)
-            (agent-shell-queue--ensure-subscription buf))
-        (agent-shell-queue--add-item-to-bucket agent-shell-queue--unassigned-key item))
-      item)))
+  (agent-shell-queue-enqueue-with-spec
+   :args args :kind kind :buffer buf :skip-kind-validation t))
 
 (defun agent-shell-queue--invoke-input-for-type (type buf)
   "Collect user input for TYPE and enqueue the resulting item targeting BUF."
@@ -2523,6 +2951,8 @@ Running item → aborted with auto-resume task; active items → blocked.runner.
                  (setf (agent-shell-queue-item-completed item) (float-time))
                  (setf (agent-shell-queue-item-status item) 'aborted)
                  (setf (agent-shell-queue-item-outcome item) 'interrupted)
+                 (run-hook-with-args 'agent-shell-queue-item-failed-hook buf-name item :aborted)
+                 (agent-shell-queue--notify-dependents item :aborted)
                  (agent-shell-queue--insert-resume-task buf-name item))
                 ('active
                  (setf (agent-shell-queue-item-status item) 'blocked.runner))))
@@ -2670,6 +3100,7 @@ NEXT-P, when non-nil, marks the item as the next to be dispatched."
                              'agent-shell-queue-blocked-face
                            'italic))
                 ((eq status 'draft) 'agent-shell-queue-draft-face)
+                ((eq status 'blocked.unmet.dep) 'font-lock-warning-face)
                 ((or (agent-shell-queue--blocked-status-p status)
                      (eq status 'deferred)) 'agent-shell-queue-blocked-face)
                 (detached 'agent-shell-queue-detached-face)
