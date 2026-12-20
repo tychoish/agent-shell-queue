@@ -25,6 +25,7 @@
 (require 'agent-shell-queue-ui)
 (require 'agent-shell-queue-plan)
 (require 'agent-shell-queue-org)
+(require 'agent-shell-queue-desktop)
 
 (declare-function agent-shell-menu-install "agent-shell-menu")
 (declare-function agent-shell-menu--switch-buffer "agent-shell-menu")
@@ -93,7 +94,8 @@ Used by `agent-shell-queue-global-mode'.")
   (advice-add 'agent-shell-rename-buffer :override #'agent-shell-menu-name-buffer)
   (keymap-set agent-shell-mode-map "<remap> <rename-buffer>" #'agent-shell-menu-name-buffer)
   (keymap-set agent-shell-mode-map "<remap> <shell-maker-rename-buffer>" #'agent-shell-menu-name-buffer)
-  (agent-shell-queue-ui-install-nerd-icons))
+  (agent-shell-queue-ui-install-nerd-icons)
+  (agent-shell-queue-desktop-enable))
 
 (defun agent-shell-queue--disable-integrations ()
   "Disable `agent-shell-queue' advice, hooks, and integrations."
@@ -108,6 +110,7 @@ Used by `agent-shell-queue-global-mode'.")
   (keymap-unset agent-shell-mode-map "<remap> <rename-buffer>" t)
   (keymap-unset agent-shell-mode-map "<remap> <shell-maker-rename-buffer>" t)
   (agent-shell-queue-ui-uninstall-nerd-icons)
+  (agent-shell-queue-desktop-disable)
   (agent-shell-queue-global--revert-settings))
 
 ;;;###autoload

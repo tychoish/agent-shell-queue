@@ -27,6 +27,8 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'map)
+(require 'seq)
 (require 'agent-shell-queue-core)
 (require 'agent-shell-queue-persistence)
 
@@ -83,6 +85,19 @@ to store the database at a custom location.")
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   "Parameterized INSERT for a single queue item.")
 
+(defconst agent-shell-queue-db--create-sessions
+  "CREATE TABLE IF NOT EXISTS sessions (
+     buffer_name TEXT PRIMARY KEY,
+     session_id TEXT,
+     agent_id TEXT,
+     cwd TEXT,
+     plan_id TEXT,
+     task_id TEXT,
+     queue_item_id TEXT,
+     updated_at REAL
+   )"
+  "DDL for the sessions table.")
+
 (defconst agent-shell-queue-db--select-items
   "SELECT id, bucket, prompt, status, kind, background,
           created, dispatched, completed, response, executor, proposal, directory
@@ -100,6 +115,20 @@ to store the database at a custom location.")
   "Return the database file path to use."
   (or agent-shell-queue-db-file (agent-shell-queue-db--default-file)))
 
+(defun agent-shell-queue-db--init-schema (conn)
+  "Initialize tables and column migrations on SQLite connection CONN."
+  (sqlite-execute conn agent-shell-queue-db--create-items)
+  ;; Migrate existing databases that predate the executor column.
+  (condition-case nil
+      (sqlite-execute conn agent-shell-queue-db--migrate-add-executor)
+    (error nil))
+  (seq-do (lambda (column)
+            (unless (seq-some (lambda (row) (equal column (nth 1 row)))
+                              (sqlite-select conn "PRAGMA table_info(items)"))
+              (sqlite-execute conn (format "ALTER TABLE items ADD COLUMN %s TEXT" column))))
+          '("proposal" "directory"))
+  (sqlite-execute conn agent-shell-queue-db--create-sessions))
+
 (defun agent-shell-queue-db--ensure-connection ()
   "Return the open sqlite connection, opening and initialising it if necessary."
   (unless (fboundp 'sqlite-open)
@@ -113,19 +142,7 @@ to store the database at a custom location.")
                       "PRAGMA journal_mode = WAL")
       (sqlite-execute agent-shell-queue-db--connection
                       "PRAGMA busy_timeout = 5000")
-      (sqlite-execute agent-shell-queue-db--connection
-                      agent-shell-queue-db--create-items)
-      ;; Migrate existing databases that predate the executor column.
-      (condition-case nil
-          (sqlite-execute agent-shell-queue-db--connection
-                          agent-shell-queue-db--migrate-add-executor)
-        (error nil))
-      (dolist (column '("proposal" "directory"))
-        (unless (seq-some (lambda (row) (equal column (nth 1 row)))
-                          (sqlite-select agent-shell-queue-db--connection
-                                         "PRAGMA table_info(items)"))
-          (sqlite-execute agent-shell-queue-db--connection
-                          (format "ALTER TABLE items ADD COLUMN %s TEXT" column))))))
+      (agent-shell-queue-db--init-schema agent-shell-queue-db--connection)))
   agent-shell-queue-db--connection)
 
 (defun agent-shell-queue-db--close ()
@@ -333,6 +350,73 @@ After importing, the DB is flushed immediately."
   (agent-shell-queue-import source)
   (agent-shell-queue-db--save)
   (message "Agent-shell-queue-db: import complete and flushed to database"))
+
+;; Session persistence CRUD
+
+(defun agent-shell-queue-db-save-session (session &rest args)
+  "Insert or replace a session record in the `sessions' table.
+SESSION may be a plist/alist (e.g. from
+`agent-shell-queue-desktop-extract-metadata') or a leading keyword
+followed by alternating key-value ARGS."
+  (let* ((data (if (and (keywordp session) args)
+                   (cons session args)
+                 session))
+         (buffer-name (map-elt data :buffer-name))
+         (raw-agent (or (map-elt data :agent-id) (map-elt data :identifier)))
+         (agent-id (cond
+                    ((symbolp raw-agent) (and raw-agent (symbol-name raw-agent)))
+                    ((stringp raw-agent) raw-agent))))
+    (unless (and (stringp buffer-name) (not (string-empty-p buffer-name)))
+      (user-error "Session :buffer-name must be a non-empty string"))
+    (sqlite-execute
+     (agent-shell-queue-db--ensure-connection)
+     "INSERT OR REPLACE INTO sessions
+        (buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+     (list buffer-name
+           (map-elt data :session-id)
+           agent-id
+           (map-elt data :cwd)
+           (map-elt data :plan-id)
+           (map-elt data :task-id)
+           (map-elt data :queue-item-id)
+           (or (map-elt data :updated-at) (float-time))))))
+
+(defun agent-shell-queue-db-load-sessions (&optional buffer-name)
+  "Return persisted session plists from the `sessions' table.
+When BUFFER-NAME is non-nil, return only the matching session in a list."
+  (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (rows (if buffer-name
+                   (sqlite-select
+                    conn
+                    "SELECT buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at
+                     FROM sessions WHERE buffer_name = ?"
+                    (list buffer-name))
+                 (sqlite-select
+                  conn
+                  "SELECT buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at
+                   FROM sessions ORDER BY updated_at DESC, buffer_name ASC"))))
+    (seq-map
+     (lambda (row)
+       (let ((aid (nth 2 row)))
+         (list :buffer-name (nth 0 row)
+               :session-id (nth 1 row)
+               :agent-id (and aid (not (string-empty-p aid)) (intern aid))
+               :cwd (nth 3 row)
+               :plan-id (nth 4 row)
+               :task-id (nth 5 row)
+               :queue-item-id (nth 6 row)
+               :updated-at (nth 7 row))))
+     rows)))
+
+(defun agent-shell-queue-db-delete-session (buffer-name)
+  "Delete any persisted session row for BUFFER-NAME from `sessions'."
+  (unless (and (stringp buffer-name) (not (string-empty-p buffer-name)))
+    (user-error "Session buffer-name must be a non-empty string"))
+  (sqlite-execute
+   (agent-shell-queue-db--ensure-connection)
+   "DELETE FROM sessions WHERE buffer_name = ?"
+   (list buffer-name)))
 
 ;; Done-log hook (optional: record completed items in a separate DB table)
 
