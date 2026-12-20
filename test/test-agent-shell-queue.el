@@ -990,6 +990,65 @@ which populates item.response from the shell buffer content."
         (when (buffer-live-p nofork-buf) (kill-buffer nofork-buf))
         (seq-do (lambda (b) (when (buffer-live-p b) (kill-buffer b))) spawned)))))
 
+(ert-deftest agent-shell-queue/ui-dependencies-and-train-banner ()
+  "UI renders dependency/dependent buttons, jump bindings, unmet width, and train banner."
+  (agent-shell-queue-test/isolate-no-sub
+    (should (>= agent-shell-queue--status-column-width
+                (- (length "blocked.unmet.dep") 3)))
+    (should (eq #'agent-shell-queue-train-overview
+                (keymap-lookup agent-shell-queue-mode-map "T")))
+    (should (eq #'agent-shell-queue-item-view-jump-dependency
+                (lookup-key agent-shell-queue-item-view-mode-map (kbd "g d"))))
+    (should (eq #'agent-shell-queue-item-view-jump-dependent
+                (lookup-key agent-shell-queue-item-view-mode-map (kbd "g D"))))
+    (should (featurep 'agent-shell-queue-train-ui))
+    (let* ((a (agent-shell-queue-enqueue-with-spec
+               :args "build app" :buffer "*ui-b*"))
+           (a-id (agent-shell-queue-item-id a))
+           (b (agent-shell-queue-enqueue-with-spec
+               :args "run tests"
+               :dependencies `((:id ,a-id :on :success))
+               :shell-spec '(:strategy new :dir "/tmp/ui-proj/"))))
+      (cl-letf (((symbol-function 'markdown-mode)
+                 (if (fboundp 'markdown-mode)
+                     (symbol-function 'markdown-mode)
+                   #'ignore)))
+        ;; Item view on b shows Dependencies and Shell spec
+        (with-temp-buffer
+          (agent-shell-queue-item-view-mode)
+          (let ((inhibit-read-only t))
+            (agent-shell-queue--render-item-view (agent-shell-queue-item-id b) b "dir:/tmp/ui-proj/"))
+          (should (string-search "Dependencies (1):" (buffer-string)))
+          (should (string-search a-id (buffer-string)))
+          (should (string-search "[trigger: :success]" (buffer-string)))
+          (should (string-search "Shell spec:" (buffer-string))))
+        ;; Item view on a shows Dependents
+        (with-temp-buffer
+          (agent-shell-queue-item-view-mode)
+          (let ((inhibit-read-only t))
+            (agent-shell-queue--render-item-view a-id a "*ui-b*"))
+          (should (string-search "Dependents (1):" (buffer-string)))
+          (should (string-search (agent-shell-queue-item-id b) (buffer-string))))
+        ;; Jump from b to dependency a opens a's view buffer
+        (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+          (with-temp-buffer
+            (agent-shell-queue-item-view-mode)
+            (setq agent-shell-queue--item-view-id (agent-shell-queue-item-id b))
+            (agent-shell-queue-item-view-jump-dependency))
+          (let ((view-a (get-buffer (format "*agent-shell-queue-item: %s*" a-id))))
+            (should view-a)
+            (kill-buffer view-a))))
+      ;; Pending train summary banner in tab-line
+      (let ((agent-shell-queue-train--store (make-hash-table :test #'equal)))
+        (agent-shell-queue-train-create
+         :id "tr-ui-1" :resource "/tmp/ui-proj/"
+         :limits '(:max-turns 4 :max-retries 1 :max-duration 600)
+         :tasks '((:id "t1" :depends-on nil)) :now 1000)
+        (let ((banner (agent-shell-queue--pending-trains-summary)))
+          (should banner)
+          (should (string-search "1 staged" banner))
+          (should (string-search "1 pending" banner)))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; agent-shell-queue--item-by-id
 

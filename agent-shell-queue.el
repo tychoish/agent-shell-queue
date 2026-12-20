@@ -23,6 +23,7 @@
 (require 'agent-shell-queue-core)
 (require 'agent-shell-queue-proposals)
 (require 'agent-shell-queue-ui)
+(require 'agent-shell-queue-train-ui)
 (require 'agent-shell-queue-plan)
 (require 'agent-shell-queue-org)
 (require 'agent-shell-queue-desktop)

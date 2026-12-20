@@ -31,6 +31,8 @@
 (declare-function yaml-encode "yaml")
 (declare-function agent-shell-menu--session-shell-buffer "agent-shell-menu")
 (declare-function markdown-mode "markdown-mode")
+(declare-function agent-shell-queue-train-list "agent-shell-queue-train")
+(declare-function agent-shell-queue-train-overview "agent-shell-queue-train-ui")
 
 (defvar agent-shell-queue-show-kind-column)
 (defvar agent-shell-queue-show-ordinal-column)
@@ -767,6 +769,7 @@ Directories are derived from live shell buffers and directory queue buckets."
     (keymap-set m "C-v" #'agent-shell-queue-select-columns)
     (keymap-set m "=" #'agent-shell-queue-buffer-inspect-item)
     (keymap-set m "m" #'agent-shell-queue-dispatch)
+    (keymap-set m "T" #'agent-shell-queue-train-overview)
     (keymap-set m "?" #'describe-bindings)
     (keymap-set m "q" #'quit-window)
     m)
@@ -796,6 +799,73 @@ This prevents tasks from executing without any supervisory display."
             (agent-shell-queue-store-items agent-shell-queue--store))
     (agent-shell-queue--save)))
 
+(defun agent-shell-queue--pending-trains-summary ()
+  "Return header banner string for staged/active trains with pending tasks."
+  (when (fboundp 'agent-shell-queue-train-list)
+    (let ((active-trains 0)
+          (staged-trains 0)
+          (pending-tasks 0))
+      (seq-do
+       (lambda (tr)
+         (let ((st (plist-get tr :state)))
+           (when (memq (if (symbolp st) st (intern st)) '(staged active paused))
+             (let ((pend (seq-count
+                          (lambda (tk)
+                            (let ((ts (plist-get tk :state)))
+                              (memq (if (symbolp ts) ts (intern ts))
+                                    '(pending ready claimed waiting needs-human))))
+                          (plist-get tr :tasks))))
+               (when (> pend 0)
+                 (setq pending-tasks (+ pending-tasks pend))
+                 (if (eq (if (symbolp st) st (intern st)) 'staged)
+                     (setq staged-trains (1+ staged-trains))
+                   (setq active-trains (1+ active-trains))))))))
+       (agent-shell-queue-train-list))
+      (when (> pending-tasks 0)
+        (format "  |  Trains: %d active, %d staged (%d pending) [T]"
+                active-trains staged-trains pending-tasks)))))
+
+(defun agent-shell-queue--format-tab-line ()
+  "Format the tab-line status banner for `agent-shell-queue-mode'."
+  (let* ((state (agent-shell-queue--activity-state))
+         (sessions (length (agent-shell-buffers)))
+         (scope agent-shell-queue--display-scope)
+         (visible-items
+          (seq-filter
+           (lambda (pair)
+             (agent-shell-queue--scope-matches-p (car pair) scope))
+           (agent-shell-queue-store-items agent-shell-queue--store)))
+         (depth (apply #'+
+                       (seq-map (lambda (it)
+                                  (agent-shell-queue--active-item-count (cdr it)))
+                                visible-items)))
+         (scope-display
+          (pcase scope
+            ('nil nil)
+            (`(buffer . ,name) (format "  |  Buffer: %s" name))
+            (_ (format "  |  Scope: %s"
+                       (agent-shell-queue--scope-label scope)))))
+         (train-banner (agent-shell-queue--pending-trains-summary))
+         (flush-display
+          (if agent-shell-queue--last-flush-time
+              (format "%s ago" (agent-shell-queue--format-age
+                                (time-since agent-shell-queue--last-flush-time)))
+            "never"))
+         (next-display
+          (when agent-shell-queue--next-flush-time
+            (let ((remaining (float-time (time-subtract
+                                          agent-shell-queue--next-flush-time
+                                          (current-time)))))
+              (when (> remaining 0)
+                (format "  |  Next sync in %s"
+                        (agent-shell-queue--format-age
+                         (seconds-to-time remaining))))))))
+    (format " Queue: %s  |  Sessions: %d  |  Depth: %d%s%s  |  Flushed: %s%s"
+            state sessions depth
+            (or scope-display "")
+            (or train-banner "")
+            flush-display (or next-display ""))))
+
 (define-derived-mode agent-shell-queue-mode tabulated-list-mode "Queue"
   "Major mode for reviewing and managing the `agent-shell' prompt queue."
   (setq tabulated-list-format
@@ -805,43 +875,7 @@ This prevents tasks from executing without any supervisory display."
   (setq tabulated-list-sort-key nil)
   (tabulated-list-init-header)
   (tab-line-mode 1)
-  (setq tab-line-format
-        '(:eval (let* ((state (agent-shell-queue--activity-state))
-                       (sessions (length (agent-shell-buffers)))
-                       (scope agent-shell-queue--display-scope)
-                       (visible-items
-                        (seq-filter
-                         (lambda (pair)
-                           (agent-shell-queue--scope-matches-p (car pair) scope))
-                         (agent-shell-queue-store-items agent-shell-queue--store)))
-                       (depth (apply #'+
-                                     (seq-map (lambda (it)
-                                                (agent-shell-queue--active-item-count (cdr it)))
-                                              visible-items)))
-                       (scope-display
-                        (pcase scope
-                          ('nil nil)
-                          (`(buffer . ,name) (format "  |  Buffer: %s" name))
-                          (_ (format "  |  Scope: %s"
-                                     (agent-shell-queue--scope-label scope)))))
-                       (flush-display
-                        (if agent-shell-queue--last-flush-time
-                            (format "%s ago" (agent-shell-queue--format-age
-                                             (time-since agent-shell-queue--last-flush-time)))
-                          "never"))
-                       (next-display
-                        (when agent-shell-queue--next-flush-time
-                          (let ((remaining (float-time (time-subtract
-                                                        agent-shell-queue--next-flush-time
-                                                        (current-time)))))
-                            (when (> remaining 0)
-                              (format "  |  Next sync in %s"
-                                      (agent-shell-queue--format-age
-                                       (seconds-to-time remaining))))))))
-                  (format " Queue: %s  |  Sessions: %d  |  Depth: %d%s  |  Flushed: %s%s"
-                          state sessions depth
-                          (or scope-display "")
-                          flush-display (or next-display "")))))
+  (setq tab-line-format '(:eval (agent-shell-queue--format-tab-line)))
   (seq-do #'make-local-variable agent-shell-queue--view-layout-variables)
   (dashux-mode 1)
   (add-hook 'kill-buffer-hook #'agent-shell-queue--on-queue-buffer-kill nil t))
@@ -892,7 +926,8 @@ Examples: \"paused\", \"running (2)\", \"3 pending\", \"idle\"."
                             '("invalid" "pending-fork" "done" "running.blocked"
                               "aborted" "running.active.bg" "running.active"
                               "editing" "blocked.runner" "blocked.task"
-                              "blocked.dep" "blocked.cond" "blocked.pending" "blocked.skip"
+                              "blocked.dep" "blocked.unmet.dep" "blocked.cond"
+                              "blocked.pending" "blocked.skip"
                               "halted.abort" "draft" "scheduled.bg" "scheduled" "incomplete"))))
      3)
   "Width of Status column: max(6, longest status string) minus 3.")
@@ -1548,7 +1583,9 @@ Changes take effect immediately via `agent-shell-queue-buffer-refresh'."
    (list :key "C-<DEL>" :label "Remove"   :cmd 'agent-shell-queue-item-view-remove  :group nil :annotation nil :if nil)
    (list :key "C-a"     :label "Archive"  :cmd 'agent-shell-queue-item-view-archive :group nil :annotation nil :if nil)
    (list :key "C-A"     :label "Archive"  :cmd 'agent-shell-queue-item-view-archive :group nil :annotation nil :if nil)
-   (list :key "g"       :label "Refresh"  :cmd 'agent-shell-queue-item-view-refresh :group nil :annotation nil :if nil)
+   (list :key "g r"     :label "Refresh"  :cmd 'agent-shell-queue-item-view-refresh :group nil :annotation nil :if nil)
+   (list :key "g d"     :label "Jump to dependency" :cmd 'agent-shell-queue-item-view-jump-dependency :group nil :annotation nil :if nil)
+   (list :key "g D"     :label "Jump to dependent" :cmd 'agent-shell-queue-item-view-jump-dependent :group nil :annotation nil :if nil)
    (list :key "m"       :label "Menu"     :cmd 'agent-shell-queue-item-menu         :group nil :annotation nil :if nil)
    (list :key "a"       :label "Actions"  :cmd 'agent-shell-queue-item-view-actions :group nil :annotation nil :if nil)
    (list :key "q"       :label "Close"    :cmd 'quit-window                          :group nil :annotation nil :if nil))
@@ -1590,6 +1627,75 @@ Each entry is a plist with keys:
 (defvar-local agent-shell-queue--item-view-queue-buf nil
   "The queue buffer that spawned this item view.")
 
+(defun agent-shell-queue-item-view-open-id (id)
+  "Open or switch the item-view buffer to queue item ID."
+  (let* ((pair (or (agent-shell-queue--item-by-id id)
+                   (user-error "Queue item not found: %s" id)))
+         (item (cdr pair))
+         (target (car pair))
+         (queue-buf (and (boundp 'agent-shell-queue--item-view-queue-buf)
+                         agent-shell-queue--item-view-queue-buf))
+         (view-buf (get-buffer-create (format "*agent-shell-queue-item: %s*" id))))
+    (with-current-buffer view-buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (agent-shell-queue-item-view-mode)
+        (setq agent-shell-queue--item-view-id id
+              agent-shell-queue--item-view-queue-buf queue-buf)
+        (agent-shell-queue--render-item-view id item target)))
+    (pop-to-buffer view-buf)))
+
+(defun agent-shell-queue--item-dependents (id)
+  "Return list of (ITEM . TRIGGER) pairs that depend on item ID."
+  (let ((all-items (seq-mapcat #'cdr (agent-shell-queue-store-items agent-shell-queue--store)))
+        (out nil))
+    (seq-do (lambda (other)
+              (seq-do (lambda (dep)
+                        (when (equal (plist-get dep :id) id)
+                          (push (cons other (plist-get dep :on)) out)))
+                      (agent-shell-queue-item-dependencies other)))
+            all-items)
+    (nreverse out)))
+
+(defun agent-shell-queue--jump-item-list (ids prompt)
+  "Jump to the item in IDS, prompting with ACR via PROMPT when >1."
+  (cond
+   ((null ids) (user-error "No linked items"))
+   ((= (length ids) 1) (agent-shell-queue-item-view-open-id (car ids)))
+   (t
+    (let* ((table
+            (seq-map
+             (lambda (tid)
+               (let* ((pair (agent-shell-queue--item-by-id tid))
+                      (it (cdr pair))
+                      (st (if it (symbol-name (agent-shell-queue-item-status it)) "missing"))
+                      (pv (if it (agent-shell-queue--annotation (agent-shell-queue-item-args it) 45) "")))
+                 (cons tid (format "[%s] %s" st pv))))
+             ids))
+           (choice (annotated-completing-read table :prompt prompt :require-match t)))
+      (when choice
+        (agent-shell-queue-item-view-open-id choice))))))
+
+(defun agent-shell-queue-item-view-jump-dependency ()
+  "Jump to an upstream dependency of the currently viewed item."
+  (interactive)
+  (let* ((id (or agent-shell-queue--item-view-id
+                 (user-error "No item in current buffer")))
+         (item (or (cdr (agent-shell-queue--item-by-id id))
+                   (user-error "Item %s not found" id)))
+         (ids (seq-map (lambda (d) (plist-get d :id))
+                       (agent-shell-queue-item-dependencies item))))
+    (agent-shell-queue--jump-item-list ids "Jump to dependency: ")))
+
+(defun agent-shell-queue-item-view-jump-dependent ()
+  "Jump to a downstream dependent of the currently viewed item."
+  (interactive)
+  (let* ((id (or agent-shell-queue--item-view-id
+                 (user-error "No item in current buffer")))
+         (ids (seq-map (lambda (p) (agent-shell-queue-item-id (car p)))
+                       (agent-shell-queue--item-dependents id))))
+    (agent-shell-queue--jump-item-list ids "Jump to dependent: ")))
+
 (defun agent-shell-queue--render-item-view (id item target)
   "Render ITEM with ID and TARGET into the current buffer."
   (setq-local fill-column 80)
@@ -1598,6 +1704,9 @@ Each entry is a plist with keys:
          (completed (agent-shell-queue-item-completed item))
          (bg (agent-shell-queue-item-background item))
          (kind (agent-shell-queue-item-kind item))
+         (deps (agent-shell-queue-item-dependencies item))
+         (dependents (agent-shell-queue--item-dependents id))
+         (shell-spec (agent-shell-queue-item-shell-spec item))
          (next-p (when-let* ((first (agent-shell-queue--next-dispatchable-item
                                     (cdr (assoc target (agent-shell-queue-store-items agent-shell-queue--store))))))
                    (equal (agent-shell-queue-item-id first) id)))
@@ -1610,6 +1719,8 @@ Each entry is a plist with keys:
                  "(unassigned)" target))
     (when-let* ((dir (agent-shell-queue-item-directory item)))
       (funcall field "Directory:" dir))
+    (when shell-spec
+      (funcall field "Shell spec:" (format "%S" shell-spec)))
     (funcall field "Status:" (agent-shell-queue--status-string item target next-p))
     (when-let* ((proposal (agent-shell-queue-proposal-data item)))
       (funcall field "Request:" (plist-get proposal :request_id))
@@ -1624,6 +1735,56 @@ Each entry is a plist with keys:
       (funcall field "Re-enq as:" (string-join as-ids ", ")))
     (funcall field "Kind:" (symbol-name (or kind 'prompt)))
     (funcall field "Background:" (if bg "yes" "no"))
+    (when deps
+      (insert "\n")
+      (insert (propertize (format "Dependencies (%d):\n" (length deps)) 'face 'bold))
+      (seq-do
+       (lambda (dep)
+         (let* ((dep-id (plist-get dep :id))
+                (on (plist-get dep :on))
+                (dep-item (cdr (agent-shell-queue--item-by-id dep-id)))
+                (dep-status (if dep-item
+                                (agent-shell-queue-item-status dep-item)
+                              'missing))
+                (sat-p (agent-shell-queue--dependency-satisfied-p dep))
+                (icon (cond
+                       (sat-p "✓")
+                       ((eq dep-status 'running) "⏳")
+                       ((eq dep-status 'missing) "✗")
+                       (t "•")))
+                (preview (if dep-item
+                             (agent-shell-queue--annotation
+                              (agent-shell-queue-item-args dep-item) 35)
+                           "(missing)")))
+           (insert (format "  [%s] " icon))
+           (insert-text-button dep-id
+                               'action (lambda (_btn)
+                                         (agent-shell-queue-item-view-open-id dep-id))
+                               'follow-link t
+                               'help-echo "Jump to dependency item")
+           (insert (format "  %-35s  [trigger: %s]  (status: %s)\n"
+                           preview on dep-status))))
+       deps))
+    (when dependents
+      (insert "\n")
+      (insert (propertize (format "Dependents (%d):\n" (length dependents)) 'face 'bold))
+      (seq-do
+       (lambda (pair)
+         (let* ((other (car pair))
+                (on (cdr pair))
+                (other-id (agent-shell-queue-item-id other))
+                (other-status (agent-shell-queue-item-status other))
+                (preview (agent-shell-queue--annotation
+                          (agent-shell-queue-item-args other) 35)))
+           (insert "  [→] ")
+           (insert-text-button other-id
+                               'action (lambda (_btn)
+                                         (agent-shell-queue-item-view-open-id other-id))
+                               'follow-link t
+                               'help-echo "Jump to dependent item")
+           (insert (format "  %-35s  [trigger: %s]  (status: %s)\n"
+                           preview on other-status))))
+       dependents))
     (insert "\n")
     (funcall field "Created:"
              (format "%s (%s ago)"
@@ -1658,7 +1819,7 @@ Each entry is a plist with keys:
         (insert (propertize "Interjection response:\n" 'face 'bold))
         (insert (string-replace "\n" "\n  " (concat "  " iresult)) "\n")))
     (insert "\n")
-    (insert (propertize "[m] menu  [a] actions  [q] close" 'face 'shadow))))
+    (insert (propertize "[m] menu  [a] actions  [g d/D] deps  [g r] refresh  [q] close" 'face 'shadow))))
 
 (defun agent-shell-queue-buffer-view-item ()
   "Open an item-view window below showing the item at point."
