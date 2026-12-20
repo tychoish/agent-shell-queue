@@ -70,7 +70,9 @@ to store the database at a custom location.")
      position   INTEGER NOT NULL DEFAULT 0,
      executor   TEXT,
      proposal   TEXT,
-     directory  TEXT
+     directory  TEXT,
+     dependencies TEXT,
+     shell_spec TEXT
    )"
   "DDL for the items table.")
 
@@ -81,8 +83,9 @@ to store the database at a custom location.")
 (defconst agent-shell-queue-db--insert-item
   "INSERT OR REPLACE INTO items
      (id, bucket, prompt, status, kind, background,
-      created, dispatched, completed, response, position, executor, proposal, directory)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      created, dispatched, completed, response, position, executor, proposal, directory,
+      dependencies, shell_spec)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   "Parameterized INSERT for a single queue item.")
 
 (defconst agent-shell-queue-db--create-sessions
@@ -100,7 +103,8 @@ to store the database at a custom location.")
 
 (defconst agent-shell-queue-db--select-items
   "SELECT id, bucket, prompt, status, kind, background,
-          created, dispatched, completed, response, executor, proposal, directory
+          created, dispatched, completed, response, executor, proposal, directory,
+          dependencies, shell_spec
    FROM items
    ORDER BY bucket, position"
   "SELECT to reconstruct the full items alist on load.")
@@ -126,7 +130,7 @@ to store the database at a custom location.")
             (unless (seq-some (lambda (row) (equal column (nth 1 row)))
                               (sqlite-select conn "PRAGMA table_info(items)"))
               (sqlite-execute conn (format "ALTER TABLE items ADD COLUMN %s TEXT" column))))
-          '("proposal" "directory"))
+          '("proposal" "directory" "dependencies" "shell_spec"))
   (sqlite-execute conn agent-shell-queue-db--create-sessions))
 
 (defun agent-shell-queue-db--ensure-connection ()
@@ -181,7 +185,11 @@ Called as `agent-shell-queue-save-function' when the DB backend is active."
                                        pos
                                        (agent-shell-queue--executor-name (agent-shell-queue-item-executor item))
                                        (agent-shell-queue-item-proposal item)
-                                       (agent-shell-queue-item-directory item)))
+                                       (agent-shell-queue-item-directory item)
+                                       (when-let* ((deps (agent-shell-queue-item-dependencies item)))
+                                         (prin1-to-string deps))
+                                       (when-let* ((spec (agent-shell-queue-item-shell-spec item)))
+                                         (prin1-to-string spec))))
                                 (setq pos (1+ pos)))
                               (cdr pair))))
                   agent-shell-queue--items)
@@ -205,10 +213,14 @@ Called as `agent-shell-queue-load-function' when the DB backend is active."
     (seq-do (lambda (row)
               (cl-destructuring-bind
                   (id bucket prompt status-str kind-str bg created dispatched completed
-                      response executor-name proposal directory)
+                      response executor-name proposal directory dependencies-str shell-spec-str)
                   row
                 (let* ((status (condition-case nil (intern (or status-str "active")) (error 'active)))
                        (kind   (condition-case nil (intern (or kind-str "prompt"))   (error 'prompt)))
+                       (deps   (when (and dependencies-str (not (string-empty-p dependencies-str)))
+                                 (car (read-from-string dependencies-str))))
+                       (spec   (when (and shell-spec-str (not (string-empty-p shell-spec-str)))
+                                 (car (read-from-string shell-spec-str))))
                        (item   (agent-shell-queue-item--make
                                 :id id
                                 :args prompt
@@ -221,6 +233,8 @@ Called as `agent-shell-queue-load-function' when the DB backend is active."
                                 :response response
                                 :proposal proposal
                                 :directory directory
+                                :dependencies deps
+                                :shell-spec spec
                                 :executor (agent-shell-queue--executor-from-plist executor-name)))
                        (pair (assoc bucket result)))
                   (if pair
@@ -308,7 +322,8 @@ Shows per-bucket item counts and a tabular dump of all persisted rows."
             (seq-do (lambda (row)
                       (cl-destructuring-bind
                           (id bucket prompt status-str kind-str bg _created
-                              _dispatched _completed _response _executor _proposal _directory)
+                              _dispatched _completed _response _executor _proposal _directory
+                              _dependencies _shell-spec)
                           row
                         (insert (format "%-8s %-30s %-10s %-8s %-6s %s\n"
                                         id

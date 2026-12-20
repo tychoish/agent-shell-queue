@@ -619,5 +619,55 @@ When MTIME is non-nil, set the file modification time to that value."
   (let ((agent-shell-queue-state-file-function (lambda () "/nonexistent/path/agent-shell-queue.el")))
     (should-error (agent-shell-queue-show-disk-state) :type 'user-error)))
 
+(ert-deftest agent-shell-queue/persist-dependencies-and-shell-spec-all-formats ()
+  "Dependencies, shell-spec, and blocked statuses round-trip in plist, json, yaml."
+  (let* ((deps '((:id "q-prev" :on :success) (:id "q-side" :on :started)))
+         (spec '(:strategy new :dir "/tmp/proj/" :providers ("anthropic" "openai")
+                 :display :background :context-policy fresh))
+         (item1 (agent-shell-queue-item--make
+                 :id "q-dep" :args "run tests" :status 'blocked.dep :kind 'prompt
+                 :created 1000.0 :dependencies deps :shell-spec spec))
+         (item2 (agent-shell-queue-item--make
+                 :id "q-unmet" :args "fallback" :status 'blocked.unmet.dep :kind 'prompt
+                 :created 1001.0 :dependencies '((:id "q-prev" :on :failure))
+                 :shell-spec '(:strategy fork :fork-from "q-prev" :fork-fallback new)))
+         (items (list (list "dir:/tmp/proj/" item1 item2))))
+    ;; Plist
+    (let* ((pl-str (agent-shell-queue--serialize-plist items))
+           (pl-rt (agent-shell-queue--deserialize-plist pl-str))
+           (rt1 (nth 0 (cdr (car pl-rt))))
+           (rt2 (nth 1 (cdr (car pl-rt)))))
+      (should (eq 'blocked.dep (agent-shell-queue-item-status rt1)))
+      (should (equal deps (agent-shell-queue-item-dependencies rt1)))
+      (should (equal spec (agent-shell-queue-item-shell-spec rt1)))
+      (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status rt2)))
+      (should (equal '(:strategy fork :fork-from "q-prev" :fork-fallback new)
+                     (agent-shell-queue-item-shell-spec rt2))))
+    ;; JSON
+    (let* ((js-str (agent-shell-queue--serialize-json items))
+           (js-rt (agent-shell-queue--deserialize-json js-str))
+           (rt1 (nth 0 (cdr (car js-rt))))
+           (rt2 (nth 1 (cdr (car js-rt)))))
+      (should (eq 'blocked.dep (agent-shell-queue-item-status rt1)))
+      (should (equal deps (agent-shell-queue-item-dependencies rt1)))
+      (should (equal spec (agent-shell-queue-item-shell-spec rt1)))
+      (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status rt2)))
+      (should (equal '(:strategy fork :fork-from "q-prev" :fork-fallback new)
+                     (agent-shell-queue-item-shell-spec rt2))))
+    ;; YAML (when yaml package available)
+    (when (require 'yaml nil t)
+      (let* ((ym-str (agent-shell-queue--serialize-yaml items))
+             (ym-rt (agent-shell-queue--deserialize-yaml ym-str))
+             (rt1 (nth 0 (cdr (car ym-rt))))
+             (rt2 (nth 1 (cdr (car ym-rt)))))
+        (should (eq 'blocked.dep (agent-shell-queue-item-status rt1)))
+        (should (equal deps (agent-shell-queue-item-dependencies rt1)))
+        (should (equal "new" (symbol-name (plist-get (agent-shell-queue-item-shell-spec rt1) :strategy))))
+        (should (equal '("anthropic" "openai")
+                       (plist-get (agent-shell-queue-item-shell-spec rt1) :providers)))
+        (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status rt2)))
+        (should (eq 'fork (plist-get (agent-shell-queue-item-shell-spec rt2) :strategy)))
+        (should (eq 'new (plist-get (agent-shell-queue-item-shell-spec rt2) :fork-fallback)))))))
+
 (provide 'test-agent-shell-queue-persistence)
 ;;; test-agent-shell-queue-persistence.el ends here

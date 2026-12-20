@@ -777,5 +777,40 @@ This verifies that the BEGIN/COMMIT wrapping is in place."
         (should (agent-shell-queue-db-test/items-equal-p (nth 0 items) (nth 0 loaded)))
         (should (agent-shell-queue-db-test/items-equal-p (nth 1 items) (nth 1 loaded)))))))
 
+(ert-deftest agent-shell-queue-db/round-trip-dependencies-and-shell-spec ()
+  "Dependencies, shell-spec, and blocked statuses survive SQLite save/load and migration."
+  (agent-shell-queue-db-test/with-db
+    ;; Create legacy table lacking dependencies and shell_spec, then migrate
+    (let ((conn (sqlite-open db-path)))
+      (unwind-protect
+          (sqlite-execute conn "CREATE TABLE items (
+            id TEXT PRIMARY KEY NOT NULL, bucket TEXT NOT NULL, prompt TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active', kind TEXT NOT NULL DEFAULT 'prompt',
+            background INTEGER NOT NULL DEFAULT 0, created REAL, dispatched REAL,
+            completed REAL, response TEXT, position INTEGER NOT NULL DEFAULT 0,
+            executor TEXT, proposal TEXT, directory TEXT)")
+        (sqlite-close conn)))
+    (agent-shell-queue-db-enable)
+    (let* ((deps '((:id "qa1" :on :success)))
+           (spec '(:strategy new :dir "/tmp/r" :providers ("anthropic") :display :background))
+           (item (agent-shell-queue-item--make
+                  :id "qa2" :args "dep task" :status 'blocked.dep :kind 'prompt
+                  :created 1000.0 :dependencies deps :shell-spec spec))
+           (unmet (agent-shell-queue-item--make
+                   :id "qa3" :args "unmet" :status 'blocked.unmet.dep :kind 'prompt
+                   :created 1001.0 :dependencies '((:id "qa1" :on :failure)))))
+      (setq agent-shell-queue--items (list (list "dir:/tmp/r/" item unmet)))
+      (agent-shell-queue-db--save)
+      (setq agent-shell-queue--items nil)
+      (agent-shell-queue-db--load)
+      (let* ((loaded (cdr (assoc "dir:/tmp/r/" agent-shell-queue--items)))
+             (l-item (nth 0 loaded))
+             (l-unmet (nth 1 loaded)))
+        (should (= 2 (length loaded)))
+        (should (eq 'blocked.dep (agent-shell-queue-item-status l-item)))
+        (should (equal deps (agent-shell-queue-item-dependencies l-item)))
+        (should (equal spec (agent-shell-queue-item-shell-spec l-item)))
+        (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status l-unmet)))))))
+
 (provide 'test-agent-shell-queue-db)
 ;;; test-agent-shell-queue-db.el ends here

@@ -431,5 +431,25 @@ The #+TODO: header must be present so org-mode recognises custom keywords."
            (item (car (cdr (car rt)))))
       (should (eq kind (agent-shell-queue-item-kind item))))))
 
+(ert-deftest agent-shell-queue-org/round-trip/dependencies-and-shell-spec ()
+  "Dependencies, shell-spec, blocked.dep, and blocked.unmet.dep round-trip in Org."
+  (let* ((deps '((:id "q0" :on :success)))
+         (spec '(:strategy new :dir "/tmp/proj/" :display :background))
+         (i1 (agent-shell-queue-item--make
+              :id "q1" :args "dep" :status 'blocked.dep :kind 'prompt
+              :created 1000.0 :dependencies deps :shell-spec spec))
+         (i2 (agent-shell-queue-item--make
+              :id "q2" :args "unmet" :status 'blocked.unmet.dep :kind 'prompt
+              :created 1001.0 :dependencies '((:id "q0" :on :failure)))))
+    (agent-shell-queue-org-test/round-trip
+        (list (cons "dir:/tmp/proj/" (list i1 i2)))
+      (let* ((items (cdr (car rt)))
+             (r1 (nth 0 items))
+             (r2 (nth 1 items)))
+        (should (eq 'blocked.dep (agent-shell-queue-item-status r1)))
+        (should (equal deps (agent-shell-queue-item-dependencies r1)))
+        (should (equal spec (agent-shell-queue-item-shell-spec r1)))
+        (should (eq 'blocked.unmet.dep (agent-shell-queue-item-status r2)))))))
+
 (provide 'test-agent-shell-queue-org)
 ;;; test-agent-shell-queue-org.el ends here

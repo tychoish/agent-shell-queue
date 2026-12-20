@@ -31,6 +31,8 @@
 (declare-function agent-shell-queue-store-file "agent-shell-queue-core")
 (declare-function agent-shell-queue-item-to-plist "agent-shell-queue-core")
 (declare-function agent-shell-queue-item-proposal "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-dependencies "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-shell-spec "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-item-from-plist "agent-shell-queue-core")
 (declare-function agent-shell-queue-item--make "agent-shell-queue-core")
 (declare-function agent-shell-queue--executor-name "agent-shell-queue-core")
@@ -201,6 +203,115 @@ When `agent-shell-queue-write-log-enabled' is non-nil, also appends to
       (error "Expected list, got %S" data))
     (seq-map (lambda (it) (cons (car it) (seq-map #'agent-shell-queue-item-from-plist (cdr it)))) data)))
 
+(defun agent-shell-queue--deps-to-json (deps)
+  "Convert dependency list DEPS to a JSON-serializable vector or :null."
+  (if deps
+      (vconcat (seq-map (lambda (d)
+                          (list :id (plist-get d :id)
+                                :on (symbol-name (plist-get d :on))))
+                        deps))
+    :null))
+
+(defun agent-shell-queue--deps-from-json (raw)
+  "Restore dependency list from JSON-parsed RAW."
+  (when (and raw (not (eq raw :null)))
+    (seq-map (lambda (d)
+               (list :id (plist-get d :id)
+                     :on (intern (plist-get d :on))))
+             raw)))
+
+(defun agent-shell-queue--shell-spec-to-json (spec)
+  "Convert shell-spec plist SPEC to a JSON-serializable plist or :null."
+  (if (null spec)
+      :null
+    (let ((tail spec)
+          (out nil))
+      (while tail
+        (let ((k (car tail))
+              (v (cadr tail)))
+          (when v
+            (setq out (append out
+                              (list k
+                                    (cond
+                                     ((eq k :providers) (vconcat v))
+                                     ((and (symbolp v) (not (eq v t)))
+                                      (symbol-name v))
+                                     (t v))))))
+          (setq tail (cddr tail))))
+      (or out :null))))
+
+(defun agent-shell-queue--shell-spec-from-json (raw)
+  "Restore shell-spec plist from JSON-parsed RAW."
+  (when (and raw (not (eq raw :null)))
+    (let ((tail raw)
+          (out nil))
+      (while tail
+        (let ((k (car tail))
+              (v (cadr tail)))
+          (unless (or (null v) (eq v :null))
+            (setq out (append out
+                              (list k
+                                    (cond
+                                     ((eq k :providers) (append v nil))
+                                     ((memq k '(:strategy :display :context-policy :fork-fallback))
+                                      (if (symbolp v) v (intern v)))
+                                     (t v))))))
+          (setq tail (cddr tail))))
+      out)))
+
+(defun agent-shell-queue--deps-to-yaml (deps)
+  "Convert dependency list DEPS to a YAML-serializable vector or :null."
+  (if deps
+      (vconcat (seq-map (lambda (d)
+                          (map-into (list (cons "id" (plist-get d :id))
+                                          (cons "on" (symbol-name (plist-get d :on))))
+                                    '(hash-table :test equal)))
+                        deps))
+    :null))
+
+(defun agent-shell-queue--deps-from-yaml (raw)
+  "Restore dependency list from YAML-parsed RAW."
+  (when (and raw (not (eq raw :null)))
+    (seq-map (lambda (d)
+               (list :id (map-elt d "id")
+                     :on (intern (map-elt d "on"))))
+             raw)))
+
+(defun agent-shell-queue--shell-spec-to-yaml (spec)
+  "Convert shell-spec plist SPEC to a YAML hash table or :null."
+  (if (null spec)
+      :null
+    (let ((ht (make-hash-table :test #'equal))
+          (tail spec))
+      (while tail
+        (let ((k (car tail))
+              (v (cadr tail)))
+          (when v
+            (setf (map-elt ht (substring (symbol-name k) 1))
+                  (cond
+                   ((eq k :providers) (vconcat v))
+                   ((and (symbolp v) (not (eq v t))) (symbol-name v))
+                   (t v))))
+          (setq tail (cddr tail))))
+      (if (= (map-length ht) 0) :null ht))))
+
+(defun agent-shell-queue--shell-spec-from-yaml (raw)
+  "Restore shell-spec plist from YAML-parsed hash table RAW."
+  (when (and raw (not (eq raw :null)))
+    (let ((out nil))
+      (map-do (lambda (k v)
+                (unless (or (null v) (eq v :null))
+                  (let ((kw (intern (concat ":" k))))
+                    (setq out (append out
+                                      (list kw
+                                            (cond
+                                             ((eq kw :providers) (append v nil))
+                                             ((memq kw '(:strategy :display :context-policy :fork-fallback))
+                                              (if (symbolp v) v (intern v)))
+                                             (t v))))))))
+              raw)
+      out)))
+
 (defun agent-shell-queue--item-to-json (item)
   "Convert ITEM to a JSON-serializable plist.
 Status is stored as a string; background as a JSON boolean;
@@ -220,7 +331,9 @@ executor as its registry name string or JSON null."
    :executor (or (agent-shell-queue--executor-name (agent-shell-queue-item-executor item)) :null)
    :delay_before (or (agent-shell-queue-item-delay-before item) :null)
    :delay_after (or (agent-shell-queue-item-delay-after item) :null)
-   :proposal (or (agent-shell-queue-item-proposal item) :null)))
+   :proposal (or (agent-shell-queue-item-proposal item) :null)
+   :dependencies (agent-shell-queue--deps-to-json (agent-shell-queue-item-dependencies item))
+   :shell_spec (agent-shell-queue--shell-spec-to-json (agent-shell-queue-item-shell-spec item))))
 
 (defun agent-shell-queue--item-from-json (obj)
   "Reconstruct a queue item from JSON-parsed plist OBJ.
@@ -246,7 +359,10 @@ executor resolved from the registry (nil when absent or unknown)."
    :delay-after (let ((da (or (plist-get obj :delay_after) (plist-get obj :delay-after))))
                   (unless (or (null da) (eq da :null)) da))
    :proposal (let ((proposal (plist-get obj :proposal)))
-               (unless (eq proposal :null) proposal))))
+               (unless (eq proposal :null) proposal))
+   :dependencies (agent-shell-queue--deps-from-json (plist-get obj :dependencies))
+   :shell-spec (agent-shell-queue--shell-spec-from-json
+                (or (plist-get obj :shell_spec) (plist-get obj :shell-spec)))))
 
 (defun agent-shell-queue--serialize-json (items)
   "Serialize ITEMS to a JSON string."
@@ -287,7 +403,9 @@ Status is stored as a string; background as t or nil."
          (cons "executor" (or (agent-shell-queue--executor-name (agent-shell-queue-item-executor item)) :null))
          (cons "delay_before" (or (agent-shell-queue-item-delay-before item) :null))
          (cons "delay_after" (or (agent-shell-queue-item-delay-after item) :null))
-         (cons "proposal" (or (agent-shell-queue-item-proposal item) :null)))
+         (cons "proposal" (or (agent-shell-queue-item-proposal item) :null))
+         (cons "dependencies" (agent-shell-queue--deps-to-yaml (agent-shell-queue-item-dependencies item)))
+         (cons "shell_spec" (agent-shell-queue--shell-spec-to-yaml (agent-shell-queue-item-shell-spec item))))
    '(hash-table :test equal)))
 
 (defun agent-shell-queue--item-from-yaml (obj)
@@ -312,7 +430,10 @@ Status is stored as a string; background as t or nil."
    :delay-after (let ((da (or (map-elt obj "delay_after") (map-elt obj "delay-after"))))
                   (unless (or (null da) (eq da :null)) da))
    :proposal (let ((proposal (map-elt obj "proposal")))
-               (unless (eq proposal :null) proposal))))
+               (unless (eq proposal :null) proposal))
+   :dependencies (agent-shell-queue--deps-from-yaml (map-elt obj "dependencies"))
+   :shell-spec (agent-shell-queue--shell-spec-from-yaml
+                (or (map-elt obj "shell_spec") (map-elt obj "shell-spec")))))
 
 (defun agent-shell-queue--serialize-yaml (items)
   "Serialize ITEMS to a YAML string via `yaml-encode'."
@@ -333,6 +454,7 @@ Status is stored as a string; background as t or nil."
     (error "Yaml-parse-string not available; install the `yaml' package"))
   (thread-last (yaml-parse-string str
                                   :object-type 'hash-table
+                                  :object-key-type 'string
                                   :sequence-type 'list
                                   :null-object nil
                                   :false-object nil)
