@@ -602,6 +602,11 @@ Failed fetches do not count as fresh quota data."
           (tabulated-list-init-header)
           (setq tabulated-list-entries (agent-shell-quota--build-rows))
           (tabulated-list-print t)
+          (seq-do
+           (lambda (window)
+             (when (window-parameter window 'agent-shell-quota-timer)
+               (fit-window-to-buffer window)))
+           (get-buffer-window-list buf nil t))
           (when id
             (goto-char (point-min))
             (while (and (not (eobp)) (not (equal (tabulated-list-get-id) id)))
@@ -672,6 +677,9 @@ Failed fetches do not count as fresh quota data."
 (defvar agent-shell-quota-mode-hook nil
   "Hook run after initializing `agent-shell-quota-mode'.")
 
+(defvar-local agent-shell-quota--locked nil
+  "Non-nil when the quota report should remain open.")
+
 (defun agent-shell-quota-mode ()
   "Major mode for viewing agent-shell subscription quotas.
 Only initialize an empty, non-file fundamental buffer or a quota report."
@@ -695,8 +703,7 @@ Only initialize an empty, non-file fundamental buffer or a quota report."
                         19 nil)
                   '("Resets In" 12 nil)
                   '("Status / Notes" 0 nil)))
-    (setq-local mode-line-process
-                '(:eval (concat " " (agent-shell-quota--cache-age))))
+    (setq-local mode-line-process nil)
     (setq tabulated-list-padding 1)
     (setq tabulated-list-sort-key nil)
     (tabulated-list-init-header)
@@ -730,6 +737,26 @@ Only initialize an empty, non-file fundamental buffer or a quota report."
       (quit-window nil window))))
 
 ;;;###autoload
+(defun agent-shell-quota-toggle-lock ()
+  "Toggle automatic dismissal of the open quota report."
+  (interactive)
+  (unless (get-buffer agent-shell-quota-buffer-name)
+    (user-error "Open the quota report first"))
+  (with-current-buffer agent-shell-quota-buffer-name
+    (setq agent-shell-quota--locked (not agent-shell-quota--locked))
+    (seq-do
+     (lambda (window)
+       (agent-shell-quota--keep-popup window)
+       (unless agent-shell-quota--locked
+         (set-window-parameter
+          window 'agent-shell-quota-timer
+          (run-at-time agent-shell-quota-popup-seconds nil
+                       #'agent-shell-quota--dismiss-popup window
+                       (current-buffer)))))
+     (get-buffer-window-list (current-buffer) nil t))
+    (message "Quota report %s" (if agent-shell-quota--locked "locked" "unlocked"))))
+
+;;;###autoload
 (defun agent-shell-quota ()
   "Pop up subscription quotas at the bottom and refresh all providers.
 The report disappears after `agent-shell-quota-popup-seconds' unless used."
@@ -744,14 +771,16 @@ The report disappears after `agent-shell-quota-popup-seconds' unless used."
                    buf '((display-buffer-in-side-window)
                          (side . bottom)
                          (slot . 0)
-                         (window-height . 0.25)
+                         (window-height . fit-window-to-buffer)
                          (inhibit-switch-frame . t)))))
       (when-let* ((timer (window-parameter window 'agent-shell-quota-timer)))
         (cancel-timer timer))
-      (set-window-parameter
-       window 'agent-shell-quota-timer
-       (run-at-time agent-shell-quota-popup-seconds nil
-                    #'agent-shell-quota--dismiss-popup window buf)))
+      (set-window-parameter window 'agent-shell-quota-timer nil)
+      (unless (buffer-local-value 'agent-shell-quota--locked buf)
+        (set-window-parameter
+         window 'agent-shell-quota-timer
+         (run-at-time agent-shell-quota-popup-seconds nil
+                      #'agent-shell-quota--dismiss-popup window buf))))
     (agent-shell-quota-refresh)))
 
 ;;;###autoload
@@ -764,6 +793,7 @@ The report disappears after `agent-shell-quota-popup-seconds' unless used."
                          (tabulated-list-get-id))))
    ("g" "Refresh all" agent-shell-quota-refresh)
    ("t" "Toggle usage/capacity" agent-shell-quota-toggle-display :transient t)
+   ("l" "Lock/unlock report" agent-shell-quota-toggle-lock :transient t)
    ("o" "Open report" agent-shell-quota)])
 
 ;;; Optional Mode-Line Indicator

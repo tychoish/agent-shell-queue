@@ -14,6 +14,10 @@ for navigating and controlling agent sessions, covering permission resolution,
 action selection, command insertion, and collapse control.  The menu requires
 the queue and can be loaded separately with ~(require 'agent-shell-menu)~.
 
+Quota reports initially fit their contents. In the quota transient,
+=l= locks or unlocks the report; a locked report stays open when reopened.
+The report mode line omits the cache-age timer.
+
 * Shared Dashboard Views
 :PROPERTIES:
 :CUSTOM_ID: shared-dashboard-views

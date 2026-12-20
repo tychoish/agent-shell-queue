@@ -456,7 +456,7 @@
       (should (eq opened 'agent-shell-quota-dispatch))))
   (require 'test-helper)
   (let ((keys (transient-test/collect-keys 'agent-shell-quota-dispatch)))
-    (should (equal keys '("r" "g" "t" "o")))
+    (should (equal keys '("r" "g" "t" "l" "o")))
     (should-not (transient-test/duplicate-keys keys))))
 
 (ert-deftest test-agent-shell-quota/mode-preserves-existing-buffer ()
@@ -611,6 +611,52 @@
                     (agent-shell-quota--keep-scrolled-popup popup 1)
                     (should-not
                      (window-parameter popup 'agent-shell-quota-timer))))))
+          (when-let* ((buffer (get-buffer agent-shell-quota-buffer-name)))
+            (kill-buffer buffer)))))))
+
+(ert-deftest test-agent-shell-quota/popup-content-height-and-lock ()
+  "A small report fits its contents and can stay locked across reopening."
+  (save-window-excursion
+    (let ((agent-shell-quota--cache (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'agent-shell-quota-refresh) #'ignore))
+        (unwind-protect
+            (progn
+              (agent-shell-quota)
+              (let* ((report (get-buffer agent-shell-quota-buffer-name))
+                     (popup (get-buffer-window report)))
+                (with-current-buffer report
+                  (should (<= (window-total-height popup)
+                              (+ 3 (count-lines (point-min) (point-max)))))
+                  (should-not mode-line-process))
+                (agent-shell-quota-toggle-lock)
+                (should-not (window-parameter popup 'agent-shell-quota-timer))
+                (agent-shell-quota)
+                (should-not (window-parameter popup 'agent-shell-quota-timer))
+                (agent-shell-quota-toggle-lock)
+                (should (timerp (window-parameter popup 'agent-shell-quota-timer)))
+                (agent-shell-quota--keep-popup popup)))
+          (when-let* ((buffer (get-buffer agent-shell-quota-buffer-name)))
+            (kill-buffer buffer)))))))
+
+(ert-deftest test-agent-shell-quota/popup-refits-after-refresh ()
+  "Fetched rows resize an unattended report after loading placeholders."
+  (save-window-excursion
+    (let ((agent-shell-quota--cache (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'agent-shell-quota-refresh) #'ignore))
+        (unwind-protect
+            (progn
+              (agent-shell-quota)
+              (let* ((popup (get-buffer-window agent-shell-quota-buffer-name))
+                     (height (window-total-height popup)))
+                (cl-letf (((symbol-function 'agent-shell-quota--build-rows)
+                           (lambda (&rest _args)
+                             (seq-map
+                              (lambda (index)
+                                (list (format "%s" index)
+                                      (vector "codex" "Session" "10%" "1h" "OK")))
+                              (number-sequence 1 10)))))
+                  (agent-shell-quota--redraw-if-live)
+                  (should (> (window-total-height popup) height)))))
           (when-let* ((buffer (get-buffer agent-shell-quota-buffer-name)))
             (kill-buffer buffer)))))))
 
