@@ -17,6 +17,12 @@
 (require 'agent-shell-queue-train-contract)
 (require 'agent-shell-queue-train)
 
+(declare-function agent-shell-queue-enqueue-with-spec "agent-shell-queue-core")
+(declare-function agent-shell-queue--dispatch-ready-item "agent-shell-queue-core")
+(declare-function agent-shell-queue-item-id "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-outcome "agent-shell-queue-core" (item))
+(declare-function agent-shell-queue-item-response "agent-shell-queue-core" (item))
+
 ;;; Configuration
 
 (defcustom agent-shell-queue-dispatcher-max-concurrent 4
@@ -53,6 +59,9 @@
 
 (defvar agent-shell-queue-dispatcher--effect-handlers (make-hash-table :test #'eq)
   "Map of effect kind symbol to handler function (lambda (effect train) ...).")
+
+(defvar agent-shell-queue-dispatcher--item-to-attempt (make-hash-table :test #'equal)
+  "Map of ASQ item ID to train attempt metadata for completion bridging.")
 
 ;;; Pluggable Effect Handlers
 
@@ -254,6 +263,116 @@ Returns summary plist (:claimed INT :effects LIST :expired INT :coalesced BOOL).
             (agent-shell-queue-dispatcher-schedule-wakeup))))
       (list :claimed claimed :effects (nreverse emitted) :expired expired
             :coalesced agent-shell-queue-dispatcher--wakeup-coalesced))))
+
+(defun agent-shell-queue-dispatcher--default-dispatch-handler (effect train)
+  "Enqueue a task from EFFECT on TRAIN into ASQ via `enqueue-with-spec'."
+  (when (fboundp 'agent-shell-queue-enqueue-with-spec)
+    (let* ((train-id (plist-get effect :train-id))
+           (task-id (plist-get effect :task-id))
+           (attempt-id (plist-get effect :attempt-id))
+           (exec-token (plist-get effect :execution-token))
+           (dtok (plist-get effect :dispatch-token))
+           (resource (plist-get effect :resource))
+           (task (agent-shell-queue-train--find-task
+                  (plist-get train :tasks) task-id))
+           (prompt (or (plist-get task :prompt)
+                       (plist-get task :objective)
+                       (format "Train %s task %s" train-id task-id)))
+           (spec (or (plist-get task :shell-spec)
+                     (when resource (list :strategy 'new :dir resource))))
+           (dir (or (plist-get spec :dir) resource))
+           (kind (or (plist-get task :kind) 'prompt))
+           (bg (plist-get task :background))
+           (item (agent-shell-queue-enqueue-with-spec
+                  :args prompt
+                  :dir dir
+                  :shell-spec spec
+                  :kind kind
+                  :background bg))
+           (item-id (agent-shell-queue-item-id item)))
+      (setf (map-elt agent-shell-queue-dispatcher--item-to-attempt item-id)
+            (list :train-id train-id
+                  :task-id task-id
+                  :attempt-id attempt-id
+                  :execution-token exec-token
+                  :dispatch-token dtok
+                  :generation (plist-get train :generation)
+                  :resource resource))
+      (let* ((existing (map-elt agent-shell-queue-train--dispatch-index dtok))
+             (updated (list :train-id train-id :task-id task-id
+                            :attempt-id attempt-id :queue-item-id item-id)))
+        (setf (map-elt agent-shell-queue-train--dispatch-index dtok)
+              (if existing
+                  (cons updated (cdr existing))
+                (list updated))))
+      (when (fboundp 'agent-shell-queue--dispatch-ready-item)
+        (agent-shell-queue--dispatch-ready-item item))
+      item)))
+
+(defun agent-shell-queue-dispatcher--handle-asq-terminal (item outcome-sym)
+  "Propagate ASQ ITEM terminal OUTCOME-SYM back to its owning train."
+  (when-let* ((item-id (and item (agent-shell-queue-item-id item)))
+              (meta (map-elt agent-shell-queue-dispatcher--item-to-attempt item-id)))
+    (map-delete agent-shell-queue-dispatcher--item-to-attempt item-id)
+    (let* ((train-id (plist-get meta :train-id))
+           (task-id (plist-get meta :task-id))
+           (attempt-id (plist-get meta :attempt-id))
+           (exec-token (plist-get meta :execution-token))
+           (gen (plist-get meta :generation))
+           (resource (plist-get meta :resource))
+           (train-outcome (cond
+                           ((eq outcome-sym :success) 'succeeded)
+                           ((eq outcome-sym :aborted) 'cancelled)
+                           (t 'failed)))
+           (state-dir (when (boundp 'agent-shell-queue-train-state-dir)
+                        agent-shell-queue-train-state-dir)))
+      (agent-shell-queue-dispatcher-release-lease resource attempt-id)
+      (agent-shell-queue-submit-result
+       (list :train-id train-id
+             :task-id task-id
+             :attempt-id attempt-id
+             :execution-token exec-token
+             :generation gen
+             :outcome train-outcome
+             :idempotency-key (format "asq-%s-%s" item-id train-outcome)
+             :final t
+             :summary (or (agent-shell-queue-item-response item)
+                          (symbol-name train-outcome)))
+       :state-dir state-dir)
+      (if (eq train-outcome 'succeeded)
+          (agent-shell-queue-train--mutate
+           train-id nil 'task-completed (list :task-id task-id) nil state-dir)
+        (agent-shell-queue-train--mutate
+         train-id nil 'task-failed
+         (list :task-id task-id :retryable-p (not (eq train-outcome 'cancelled)))
+         nil state-dir))
+      (agent-shell-queue-dispatcher-request-wakeup))))
+
+(defun agent-shell-queue-dispatcher--on-asq-item-done (_buf-name item)
+  "Handle `agent-shell-queue-item-done-hook' for train-dispatched ITEM."
+  (when item
+    (let* ((outcome (agent-shell-queue-item-outcome item))
+           (sym (cond
+                 ((memq outcome '(error rejected failure)) :failure)
+                 ((memq outcome '(aborted canceled interrupted)) :aborted)
+                 (t :success))))
+      (agent-shell-queue-dispatcher--handle-asq-terminal item sym))))
+
+(defun agent-shell-queue-dispatcher--on-asq-item-failed (_buf-name item event)
+  "Handle `agent-shell-queue-item-failed-hook' for ITEM with EVENT."
+  (when item
+    (agent-shell-queue-dispatcher--handle-asq-terminal item event)))
+
+(defun agent-shell-queue-dispatcher-install-asq-bridge ()
+  "Register default ASQ dispatch handler and completion hooks."
+  (agent-shell-queue-dispatcher-register-effect-handler
+   'dispatch #'agent-shell-queue-dispatcher--default-dispatch-handler)
+  (add-hook 'agent-shell-queue-item-done-hook
+            #'agent-shell-queue-dispatcher--on-asq-item-done)
+  (add-hook 'agent-shell-queue-item-failed-hook
+            #'agent-shell-queue-dispatcher--on-asq-item-failed))
+
+(agent-shell-queue-dispatcher-install-asq-bridge)
 
 (provide 'agent-shell-queue-dispatcher)
 ;;; agent-shell-queue-dispatcher.el ends here

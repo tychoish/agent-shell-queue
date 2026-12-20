@@ -10,6 +10,7 @@
 
 (require 'ert)
 (require 'test-helper)
+(require 'agent-shell-queue-core)
 (require 'agent-shell-queue-dispatcher)
 
 (defmacro test-asq-disp--with-clean-env (&rest body)
@@ -21,6 +22,7 @@
          (agent-shell-queue-train--attempt-evidence (make-hash-table :test #'equal))
          (agent-shell-queue-dispatcher--resource-leases (make-hash-table :test #'equal))
          (agent-shell-queue-dispatcher--effect-handlers (make-hash-table :test #'eq))
+         (agent-shell-queue-dispatcher--item-to-attempt (make-hash-table :test #'equal))
          (agent-shell-queue-dispatcher--rr-cursor 0)
          (agent-shell-queue-dispatcher--in-pass nil)
          (agent-shell-queue-dispatcher--wakeup-coalesced nil)
@@ -162,6 +164,49 @@
      (should (eq (plist-get duplicate :outcome) 'duplicate))
      (should (eq (plist-get conflict :outcome) 'conflict))
      (should (eq (agent-shell-queue-train--sym (plist-get task :state)) 'blocked)))))
+
+(ert-deftest test-asq-dispatcher-admits-multi-round-via-asq-bridge ()
+  "Dispatcher admits Round 1 into ASQ, completes via ASQ hook, then admits Round 2."
+  (test-asq-disp--with-clean-env
+   (let ((agent-shell-queue--store
+          (agent-shell-queue--make-store :items nil :format 'plist :file nil))
+         (agent-shell-queue--queue (agent-shell-queue-queue--make))
+         (agent-shell-queue--loaded t)
+         (agent-shell-queue--subscriptions nil)
+         (agent-shell-queue--wait-timers nil)
+         (agent-shell-queue--pause-timers nil))
+     (cl-letf (((symbol-function 'agent-shell-queue--save) #'ignore)
+               ((symbol-function 'agent-shell-queue--refresh-buffer) #'ignore)
+               ((symbol-function 'agent-shell-queue--alert) #'ignore)
+               ((symbol-function 'agent-shell-queue--alert-if-empty) #'ignore)
+               ((symbol-function 'agent-shell-queue--append-done-log) #'ignore)
+               ((symbol-function 'agent-shell-queue--dispatch-ready-item) #'ignore))
+       (agent-shell-queue-dispatcher-install-asq-bridge)
+       (let ((now (float-time)))
+         (agent-shell-queue-train-create
+          :id "tr-bridge" :resource "/tmp/bridge-repo"
+          :limits '(:max-turns 6 :max-retries 2 :max-duration 3600)
+          :tasks '((:id "r1" :prompt "Round 1" :depends-on nil
+                    :shell-spec (:strategy new :dir "/tmp/bridge-repo"))
+                   (:id "r2" :prompt "Round 2" :depends-on ("r1")
+                    :shell-spec (:strategy reuse :dir "/tmp/bridge-repo")))
+          :now now)
+         (agent-shell-queue-train-activate "tr-bridge" :now (+ now 1))
+         (let ((pass1 (agent-shell-queue-dispatcher-run-pass :now (+ now 2) :reschedule nil)))
+           (should (= 1 (plist-get pass1 :claimed)))
+           (let* ((tok1 (plist-get (car (plist-get pass1 :effects)) :dispatch-token))
+                  (rec1 (plist-get (agent-shell-queue-find-dispatch tok1) :item))
+                  (qid1 (plist-get rec1 :queue-item-id))
+                  (pair1 (agent-shell-queue--item-by-id qid1)))
+             (should pair1)
+             (should (equal "Round 1" (agent-shell-queue-item-args (cdr pair1))))
+             ;; Completing Round 1 in ASQ advances train so Round 2 is admitted in pass2
+             (agent-shell-queue--complete-item (cdr pair1) (car pair1))
+             (let ((pass2 (agent-shell-queue-dispatcher-run-pass :now (+ now 3) :reschedule nil)))
+               (should (= 1 (plist-get pass2 :claimed)))
+               (let* ((tok2 (plist-get (car (plist-get pass2 :effects)) :dispatch-token))
+                      (rec2 (plist-get (agent-shell-queue-find-dispatch tok2) :item)))
+                 (should (equal "r2" (plist-get rec2 :task-id))))))))))))
 
 (provide 'test-agent-shell-queue-dispatcher)
 ;;; test-agent-shell-queue-dispatcher.el ends here
