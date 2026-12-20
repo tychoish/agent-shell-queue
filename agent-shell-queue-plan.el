@@ -121,27 +121,30 @@ whose functions must return a registered domain name to accept."
 
 ;;; Queue Inspection
 
+(defun agent-shell-queue-plan--active-item-p (item)
+  "Return non-nil when ITEM is an active, running, or dep-blocked plan."
+  (and (eq (agent-shell-queue-item-kind item) 'hitl-plan)
+       (memq (agent-shell-queue-item-status item)
+             '(active running blocked.dep blocked.unmet.dep))))
+
 (defun agent-shell-queue-plan--pending-count (buf-name)
-  "Return the number of active or running `hitl-plan' items for BUF-NAME."
+  "Return the number of active or blocked `hitl-plan' items for BUF-NAME."
   (if (not (and (boundp 'agent-shell-queue--store) agent-shell-queue--store))
       0
     (seq-count
-     (lambda (item)
-       (and (eq (agent-shell-queue-item-kind item) 'hitl-plan)
-            (memq (agent-shell-queue-item-status item) '(active running))))
+     #'agent-shell-queue-plan--active-item-p
      (cdr (assoc buf-name (agent-shell-queue-store-items agent-shell-queue--store))))))
 
 ;;; Dispatch
 
 (defun agent-shell-queue-plan--queued-p (plan-id)
-  "Return non-nil if an active or running `hitl-plan' item for PLAN-ID exists."
+  "Return non-nil if an active or blocked item for PLAN-ID exists."
   (and (boundp 'agent-shell-queue--store) agent-shell-queue--store
        (seq-some
         (lambda (entry)
           (seq-some
            (lambda (item)
-             (and (eq (agent-shell-queue-item-kind item) 'hitl-plan)
-                  (memq (agent-shell-queue-item-status item) '(active running))
+             (and (agent-shell-queue-plan--active-item-p item)
                   (equal plan-id
                          (plist-get (agent-shell-queue-plan--parse-args
                                      (agent-shell-queue-item-args item))
@@ -214,6 +217,24 @@ paused, not already be queued, and pass
       (user-error "Plan %s is already queued" (hitl-plan-id plan)))
     (agent-shell-queue-plan--check-runnable plan)))
 
+(defun agent-shell-queue-plan-approval-state (plan-or-id)
+  "Return approval and runnability state plist for PLAN-OR-ID."
+  (let* ((plan (if (stringp plan-or-id)
+                   (or (agent-shell-queue-plan--find plan-or-id)
+                       (user-error "Unknown plan %s" plan-or-id))
+                 plan-or-id))
+         (unattended-ok (condition-case nil
+                            (progn (hitl-plan-check-unattended plan) t)
+                          (error nil))))
+    (list :plan-id (hitl-plan-id plan)
+          :status (hitl-plan-status plan)
+          :origin-mcp (and (hitl-plan-origin-mcp-p plan) t)
+          :approved (and (hitl-plan-approved-p plan) t)
+          :queued (and (agent-shell-queue-plan--queued-p (hitl-plan-id plan)) t)
+          :runnable (and (memq (hitl-plan-status plan) '(draft paused))
+                         (hitl-plan-approved-p plan)
+                         unattended-ok))))
+
 (defun agent-shell-queue-plan-dispatch (item buf-name)
   "Dispatch queued `hitl-plan' ITEM against buffer BUF-NAME.
 Executes the plan with `hitl-plan-execute', completes ITEM, and unlocks the
@@ -223,9 +244,12 @@ batch once no other `hitl-plan' items remain queued for the buffer."
          (plan-id (plist-get spec :plan-id))
          (buf (get-buffer buf-name))
          (plan (and plan-id
-                    (hitl-plan-get plan-id (plist-get spec :directory)))))
+                    (hitl-plan-get plan-id (plist-get spec :directory))))
+         (item-dir (or (agent-shell-queue-item-directory item)
+                       (plist-get (agent-shell-queue-item-shell-spec item) :dir)
+                       default-directory)))
     (unwind-protect
-        (progn
+        (let ((default-directory item-dir))
           (unless plan
             (error "Plan %S not found for buffer %s" plan-id buf-name))
           (agent-shell-queue-plan--check-runnable plan)
@@ -243,17 +267,19 @@ batch once no other `hitl-plan' items remain queued for the buffer."
   (setf (agent-shell-queue-item-delay-after item) delay))
 
 ;;;###autoload
-(defun agent-shell-queue-plan-enqueue (buf plan &optional delay-after approve)
+(defun agent-shell-queue-plan-enqueue
+    (buf plan &optional delay-after approve shell-spec dependencies)
   "Enqueue `hitl-plan' PLAN (or plan ID) on buffer BUF.
 Validates that every operation is `:queueable', saves PLAN, locks BUF's
 batch through the domain's :lock-batch, and queues an item running PLAN
-via `agent-shell-queue-plan-dispatch'.  Rejects plans
-that are not draft or paused, or already queued.  Enforces
-`agent-shell-queue-plan-max-items' per buffer.  DELAY-AFTER, when positive,
-is the pause in seconds after the item completes.  APPROVE, non-nil only
-when the user chose to queue PLAN (the interactive picker), records the
-`:approved' marker that lets a plan created over MCP run unattended; MCP
-code must never pass it.  Returns PLAN."
+via `agent-shell-queue-plan-dispatch'.  Rejects plans that are not draft
+or paused, or already queued.  Enforces `agent-shell-queue-plan-max-items'
+per buffer.  DELAY-AFTER, when positive, is the pause in seconds after the
+item completes.  APPROVE, non-nil only when the user chose to queue PLAN
+\(the interactive picker), records the `:approved' marker that lets a plan
+created over MCP run unattended; MCP code must never pass it.
+Optional SHELL-SPEC and DEPENDENCIES are forwarded to
+`agent-shell-queue-enqueue-with-spec'.  Returns PLAN."
   (let* ((buf (if (stringp buf) (get-buffer buf) buf))
          (plan (if (stringp plan) (or (agent-shell-queue-plan--find plan)
                                       (user-error "Unknown plan %s" plan))
@@ -282,14 +308,29 @@ code must never pass it.  Returns PLAN."
       (let* ((domain (or (hitl-plan-get-domain (hitl-plan-domain plan))
                          (agent-shell-queue-plan--domain-for-buffer buf)))
              (lock (and domain (hitl-plan-domain-lock-batch domain)))
+             (eff-spec (or shell-spec
+                           (plist-get (hitl-plan-metadata plan) :shell-spec)))
+             (eff-deps (or dependencies
+                           (plist-get (hitl-plan-metadata plan) :dependencies)))
+             (args-str (prin1-to-string
+                        (append (list :plan-id (hitl-plan-id plan))
+                                (when-let* ((dir (hitl-plan-directory plan)))
+                                  (list :directory dir)))))
              (item nil))
         (when lock (funcall lock buf (hitl-plan-id plan)))
         (unwind-protect
-            (setq item (agent-shell-queue--enqueue-args
-                        (prin1-to-string (append (list :plan-id (hitl-plan-id plan))
-                                                 (when-let* ((dir (hitl-plan-directory plan)))
-                                                   (list :directory dir))))
-                        'hitl-plan buf))
+            (setq item
+                  (if (or eff-spec eff-deps)
+                      (agent-shell-queue-enqueue-with-spec
+                       :args args-str
+                       :kind 'hitl-plan
+                       :buffer buf
+                       :dir (or (plist-get eff-spec :dir)
+                                (hitl-plan-directory plan))
+                       :shell-spec eff-spec
+                       :dependencies eff-deps
+                       :skip-kind-validation t)
+                    (agent-shell-queue--enqueue-args args-str 'hitl-plan buf)))
           (unless item
             (agent-shell-queue-plan--unlock buf plan)))
         (when (and (numberp delay-after) (> delay-after 0))

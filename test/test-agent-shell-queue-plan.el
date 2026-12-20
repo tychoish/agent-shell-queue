@@ -493,5 +493,49 @@
   (let ((type (agent-shell-queue--type-for-kind 'hitl-plan)))
     (should (functionp (agent-shell-queue-item-type-reenqueue-guard type)))))
 
+(ert-deftest asq-plan/enqueue-forwards-shell-spec-and-dependencies ()
+  "Enqueueing a hitl-plan forwards :shell-spec and :dependencies and tracks blocked.dep."
+  (asq-plan-test/with-env
+   (let* ((dep-item (agent-shell-queue--enqueue-args "prereq" 'prompt buf))
+          (dep-id (agent-shell-queue-item-id dep-item))
+          (plan (asq-plan-test--plan))
+          (work-dir (make-temp-file "asq-plan-dir-" t))
+          (spec (list :strategy 'new :dir work-dir :providers '("codex")))
+          (deps (list (list :id dep-id :on :success)))
+          (seen-dir nil))
+     (unwind-protect
+         (progn
+           (agent-shell-queue-plan-enqueue buf plan nil nil spec deps)
+           (let ((plan-item (car (last (asq-plan-test--items buf)))))
+             (should (eq (agent-shell-queue-item-kind plan-item) 'hitl-plan))
+             (should (eq (agent-shell-queue-item-status plan-item) 'blocked.dep))
+             (should (equal (agent-shell-queue-item-shell-spec plan-item) spec))
+             (should (equal (agent-shell-queue-item-dependencies plan-item) deps))
+             (should (= 1 (agent-shell-queue-plan--pending-count (buffer-name buf))))
+             (should (agent-shell-queue-plan--queued-p (hitl-plan-id plan)))
+             (let ((state (agent-shell-queue-plan-approval-state plan)))
+               (should (equal (plist-get state :plan-id) (hitl-plan-id plan)))
+               (should (plist-get state :queued))
+               (should (plist-get state :approved))
+               (should (plist-get state :runnable)))
+             ;; Verify dispatch binds default-directory to item directory
+             (cl-letf (((symbol-function 'agent-shell-queue-complete-item) #'ignore)
+                       ((symbol-function 'hitl-plan-execute)
+                        (lambda (_p) (setq seen-dir default-directory))))
+               (agent-shell-queue-plan-dispatch plan-item (buffer-name buf))
+               (should (equal (file-truename seen-dir)
+                              (file-truename (file-name-as-directory work-dir)))))))
+       (delete-directory work-dir t)))))
+
+(ert-deftest asq-plan/approval-state-reflects-mcp-trust ()
+  "Approval state reports non-runnable for unapproved MCP plans."
+  (asq-plan-test/with-env
+   (let ((hitl-plan-agent-may-apply nil)
+         (plan (asq-plan-test--mcp-plan)))
+     (let ((state (agent-shell-queue-plan-approval-state plan)))
+       (should (plist-get state :origin-mcp))
+       (should-not (plist-get state :approved))
+       (should-not (plist-get state :runnable))))))
+
 (provide 'test-agent-shell-queue-plan)
 ;;; test-agent-shell-queue-plan.el ends here
