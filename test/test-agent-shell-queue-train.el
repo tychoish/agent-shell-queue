@@ -214,5 +214,22 @@
      (should (eq (plist-get r2 :outcome) 'duplicate))
      (should (eq (plist-get r3 :outcome) 'conflict)))))
 
+(ert-deftest test-asq-train-mcp-register-real-handlers ()
+  "Verify train MCP tools register real handlers (not stripped :handler)."
+  (require 'mcpkit)
+  (require 'agent-shell-queue-train-mcp)
+  (test-asq-train--with-clean-env
+   (let ((mcpkit-registry nil))
+     (mcpkit-define-service 'asq)
+     (agent-shell-queue-train-mcp-register)
+     (let* ((tools (mcpkit-service-tools (mcpkit-get-service 'asq)))
+            (list-tool (map-elt tools "asq_train_list"))
+            (res nil))
+       (should list-tool)
+       (should (= (hash-table-count tools) 7))
+       (funcall (mcpkit-tool-handler list-tool) nil
+                (lambda (err val) (should-not err) (setq res val)))
+       (should (null res))))))
+
 (provide 'test-agent-shell-queue-train)
 ;;; test-agent-shell-queue-train.el ends here
