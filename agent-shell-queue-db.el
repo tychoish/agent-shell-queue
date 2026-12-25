@@ -97,9 +97,59 @@ to store the database at a custom location.")
      plan_id TEXT,
      task_id TEXT,
      queue_item_id TEXT,
-     updated_at REAL
+     updated_at REAL,
+     runtime TEXT,
+     runtime_meta TEXT,
+     instance_id TEXT,
+     target_id TEXT,
+     role TEXT,
+     parent_session_id TEXT,
+     permission_profile TEXT,
+     model_id TEXT,
+     provider TEXT,
+     train_id TEXT,
+     status TEXT,
+     usage_json TEXT
    )"
   "DDL for the sessions table.")
+
+(defconst agent-shell-queue-db--session-extra-columns
+  '("runtime" "runtime_meta" "instance_id" "target_id" "role"
+    "parent_session_id" "permission_profile" "model_id" "provider"
+    "train_id" "status" "usage_json")
+  "Nullable fleet and runtime columns migrated onto existing sessions tables.")
+
+(defconst agent-shell-queue-db--create-fleet-leases
+  "CREATE TABLE IF NOT EXISTS fleet_leases (
+     resource TEXT PRIMARY KEY NOT NULL,
+     train_id TEXT,
+     task_id TEXT,
+     attempt_id TEXT NOT NULL,
+     mode TEXT NOT NULL DEFAULT 'mutating',
+     instance_id TEXT,
+     pid INTEGER,
+     host TEXT,
+     target_id TEXT,
+     acquired_at REAL,
+     heartbeat_at REAL,
+     expires_at REAL
+   )"
+  "DDL for the cross-instance fleet_leases table.")
+
+(defconst agent-shell-queue-db--create-fleet-instances
+  "CREATE TABLE IF NOT EXISTS fleet_instances (
+     instance_id TEXT PRIMARY KEY NOT NULL,
+     role TEXT,
+     pid INTEGER,
+     host TEXT,
+     target_id TEXT,
+     mcp_port INTEGER,
+     socket_path TEXT,
+     status TEXT,
+     started_at REAL,
+     heartbeat_at REAL
+   )"
+  "DDL for the cross-instance fleet_instances registry table.")
 
 (defconst agent-shell-queue-db--select-items
   "SELECT id, bucket, prompt, status, kind, background,
@@ -131,7 +181,15 @@ to store the database at a custom location.")
                               (sqlite-select conn "PRAGMA table_info(items)"))
               (sqlite-execute conn (format "ALTER TABLE items ADD COLUMN %s TEXT" column))))
           '("proposal" "directory" "dependencies" "shell_spec"))
-  (sqlite-execute conn agent-shell-queue-db--create-sessions))
+  (sqlite-execute conn agent-shell-queue-db--create-sessions)
+  (seq-do (lambda (column)
+            (unless (seq-some (lambda (row) (equal column (nth 1 row)))
+                              (sqlite-select conn "PRAGMA table_info(sessions)"))
+              (sqlite-execute
+               conn (format "ALTER TABLE sessions ADD COLUMN %s TEXT" column))))
+          agent-shell-queue-db--session-extra-columns)
+  (sqlite-execute conn agent-shell-queue-db--create-fleet-leases)
+  (sqlite-execute conn agent-shell-queue-db--create-fleet-instances))
 
 (defun agent-shell-queue-db--ensure-connection ()
   "Return the open sqlite connection, opening and initialising it if necessary."
@@ -368,6 +426,31 @@ After importing, the DB is flushed immediately."
 
 ;; Session persistence CRUD
 
+(defun agent-shell-queue-db--symbol-or-string (val)
+  "Convert symbol VAL to string, returning strings as-is or nil."
+  (cond
+   ((symbolp val) (and val (symbol-name val)))
+   ((stringp val) val)))
+
+(defun agent-shell-queue-db--parse-symbol (val)
+  "Convert non-empty string VAL to an interned symbol, or nil."
+  (cond
+   ((symbolp val) val)
+   ((and (stringp val) (not (string-empty-p val))) (intern val))))
+
+(defun agent-shell-queue-db--pid-alive-p (pid)
+  "Return non-nil when local OS process PID is alive."
+  (and (integerp pid)
+       (> pid 0)
+       (or (= pid (emacs-pid))
+           (and (fboundp 'process-attributes)
+                (not (null (process-attributes pid))))
+           (and (file-directory-p "/proc")
+                (file-exists-p (format "/proc/%d" pid)))
+           (and (not (file-directory-p "/proc"))
+                (fboundp 'signal-process)
+                (eq 0 (ignore-errors (signal-process pid 0)))))))
+
 (defun agent-shell-queue-db-save-session (session &rest args)
   "Insert or replace a session record in the `sessions' table.
 SESSION may be a plist/alist (e.g. from
@@ -378,16 +461,29 @@ followed by alternating key-value ARGS."
                  session))
          (buffer-name (map-elt data :buffer-name))
          (raw-agent (or (map-elt data :agent-id) (map-elt data :identifier)))
-         (agent-id (cond
-                    ((symbolp raw-agent) (and raw-agent (symbol-name raw-agent)))
-                    ((stringp raw-agent) raw-agent))))
+         (agent-id (agent-shell-queue-db--symbol-or-string raw-agent))
+         (runtime (or (agent-shell-queue-db--symbol-or-string
+                       (map-elt data :runtime))
+                      "agent-shell"))
+         (runtime-meta (when-let* ((rm (map-elt data :runtime-meta)))
+                         (if (stringp rm) rm (prin1-to-string rm))))
+         (role (agent-shell-queue-db--symbol-or-string (map-elt data :role)))
+         (profile (agent-shell-queue-db--symbol-or-string
+                   (map-elt data :permission-profile)))
+         (status (agent-shell-queue-db--symbol-or-string (map-elt data :status)))
+         (usage-raw (map-elt data :usage))
+         (usage-str (or (map-elt data :usage-json)
+                        (when usage-raw (prin1-to-string usage-raw)))))
     (unless (and (stringp buffer-name) (not (string-empty-p buffer-name)))
       (user-error "Session :buffer-name must be a non-empty string"))
     (sqlite-execute
      (agent-shell-queue-db--ensure-connection)
      "INSERT OR REPLACE INTO sessions
-        (buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        (buffer_name, session_id, agent_id, cwd, plan_id, task_id,
+         queue_item_id, updated_at, runtime, runtime_meta, instance_id,
+         target_id, role, parent_session_id, permission_profile,
+         model_id, provider, train_id, status, usage_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
      (list buffer-name
            (map-elt data :session-id)
            agent-id
@@ -395,34 +491,70 @@ followed by alternating key-value ARGS."
            (map-elt data :plan-id)
            (map-elt data :task-id)
            (map-elt data :queue-item-id)
-           (or (map-elt data :updated-at) (float-time))))))
+           (or (map-elt data :updated-at) (float-time))
+           runtime
+           runtime-meta
+           (map-elt data :instance-id)
+           (map-elt data :target-id)
+           role
+           (map-elt data :parent-session-id)
+           profile
+           (map-elt data :model-id)
+           (map-elt data :provider)
+           (map-elt data :train-id)
+           status
+           usage-str))))
+
+(defun agent-shell-queue-db--decode-sexp-field (raw)
+  "Decode serialized Elisp string RAW, or return nil if empty."
+  (when (and (stringp raw) (not (string-empty-p raw)))
+    (ignore-errors (car (read-from-string raw)))))
+
+(defun agent-shell-queue-db--row-to-session (row)
+  "Convert a `sessions' SELECT ROW into a normalized session plist."
+  (let ((aid (nth 2 row))
+        (rt (nth 8 row)))
+    (list :buffer-name (nth 0 row)
+          :session-id (nth 1 row)
+          :agent-id (agent-shell-queue-db--parse-symbol aid)
+          :cwd (nth 3 row)
+          :plan-id (nth 4 row)
+          :task-id (nth 5 row)
+          :queue-item-id (nth 6 row)
+          :updated-at (nth 7 row)
+          :runtime (or (agent-shell-queue-db--parse-symbol rt) 'agent-shell)
+          :runtime-meta (agent-shell-queue-db--decode-sexp-field (nth 9 row))
+          :instance-id (nth 10 row)
+          :target-id (nth 11 row)
+          :role (agent-shell-queue-db--parse-symbol (nth 12 row))
+          :parent-session-id (nth 13 row)
+          :permission-profile (agent-shell-queue-db--parse-symbol (nth 14 row))
+          :model-id (nth 15 row)
+          :provider (nth 16 row)
+          :train-id (nth 17 row)
+          :status (agent-shell-queue-db--parse-symbol (nth 18 row))
+          :usage (agent-shell-queue-db--decode-sexp-field (nth 19 row)))))
 
 (defun agent-shell-queue-db-load-sessions (&optional buffer-name)
   "Return persisted session plists from the `sessions' table.
 When BUFFER-NAME is non-nil, return only the matching session in a list."
   (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (cols (concat "buffer_name, session_id, agent_id, cwd, plan_id, "
+                       "task_id, queue_item_id, updated_at, runtime, "
+                       "runtime_meta, instance_id, target_id, role, "
+                       "parent_session_id, permission_profile, model_id, "
+                       "provider, train_id, status, usage_json"))
          (rows (if buffer-name
                    (sqlite-select
                     conn
-                    "SELECT buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at
-                     FROM sessions WHERE buffer_name = ?"
+                    (format "SELECT %s FROM sessions WHERE buffer_name = ?" cols)
                     (list buffer-name))
                  (sqlite-select
                   conn
-                  "SELECT buffer_name, session_id, agent_id, cwd, plan_id, task_id, queue_item_id, updated_at
-                   FROM sessions ORDER BY updated_at DESC, buffer_name ASC"))))
-    (seq-map
-     (lambda (row)
-       (let ((aid (nth 2 row)))
-         (list :buffer-name (nth 0 row)
-               :session-id (nth 1 row)
-               :agent-id (and aid (not (string-empty-p aid)) (intern aid))
-               :cwd (nth 3 row)
-               :plan-id (nth 4 row)
-               :task-id (nth 5 row)
-               :queue-item-id (nth 6 row)
-               :updated-at (nth 7 row))))
-     rows)))
+                  (format (concat "SELECT %s FROM sessions "
+                                  "ORDER BY updated_at DESC, buffer_name ASC")
+                          cols)))))
+    (seq-map #'agent-shell-queue-db--row-to-session rows)))
 
 (defun agent-shell-queue-db-delete-session (buffer-name)
   "Delete any persisted session row for BUFFER-NAME from `sessions'."
@@ -432,6 +564,229 @@ When BUFFER-NAME is non-nil, return only the matching session in a list."
    (agent-shell-queue-db--ensure-connection)
    "DELETE FROM sessions WHERE buffer_name = ?"
    (list buffer-name)))
+
+;; Cross-instance fleet leases (SQLite WAL atomic transactions)
+
+(defun agent-shell-queue-db--row-to-lease (row)
+  "Convert a `fleet_leases' SELECT ROW into a lease plist."
+  (list :resource (nth 0 row)
+        :train-id (nth 1 row)
+        :task-id (nth 2 row)
+        :attempt-id (nth 3 row)
+        :mode (agent-shell-queue-db--parse-symbol (nth 4 row))
+        :instance-id (nth 5 row)
+        :pid (nth 6 row)
+        :host (nth 7 row)
+        :target-id (nth 8 row)
+        :acquired-at (nth 9 row)
+        :heartbeat-at (nth 10 row)
+        :expires-at (nth 11 row)))
+
+(defun agent-shell-queue-db--lease-stale-p (lease now host liveness-fn)
+  "Return non-nil when LEASE is expired or its owning local PID is dead."
+  (let* ((expires (plist-get lease :expires-at))
+         (pid (plist-get lease :pid))
+         (lhost (plist-get lease :host))
+         (check (or liveness-fn #'agent-shell-queue-db--pid-alive-p)))
+    (or (and (numberp expires) (<= expires now))
+        (and (equal lhost host)
+             (integerp pid)
+             (> pid 0)
+             (not (funcall check pid))))))
+
+(cl-defun agent-shell-queue-db-acquire-lease
+    (&key resource train-id task-id attempt-id (mode 'mutating)
+          instance-id pid target-id now (ttl 120) host liveness-fn)
+  "Atomically acquire or renew RESOURCE lease for ATTEMPT-ID in SQLite WAL.
+Reclaims expired leases or leases whose owning local PID is no longer alive.
+Returns plist (:granted BOOL :reclaimed BOOL :renewed BOOL :holder PLIST)."
+  (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (canon (if (and (stringp resource) (file-name-absolute-p resource))
+                    (directory-file-name (expand-file-name resource))
+                  resource))
+         (ts (or now (float-time)))
+         (exp (+ ts ttl))
+         (eff-host (or host (system-name)))
+         (eff-pid (or pid (emacs-pid)))
+         (mode-str (agent-shell-queue-db--symbol-or-string mode)))
+    (condition-case err
+        (progn
+          (sqlite-execute conn "BEGIN IMMEDIATE")
+          (let* ((row (car (sqlite-select
+                            conn
+                            (concat "SELECT resource, train_id, task_id, "
+                                    "attempt_id, mode, instance_id, pid, host, "
+                                    "target_id, acquired_at, heartbeat_at, "
+                                    "expires_at FROM fleet_leases "
+                                    "WHERE resource = ?")
+                            (list canon))))
+                 (holder (and row (agent-shell-queue-db--row-to-lease row)))
+                 (same-p (and holder
+                              (equal (plist-get holder :attempt-id) attempt-id)))
+                 (stale-p (and holder
+                               (not same-p)
+                               (agent-shell-queue-db--lease-stale-p
+                                holder ts eff-host liveness-fn))))
+            (cond
+             ((and holder (not same-p) (not stale-p))
+              (sqlite-execute conn "ROLLBACK")
+              (list :granted nil :holder holder))
+             (t
+              (sqlite-execute
+               conn
+               "INSERT OR REPLACE INTO fleet_leases
+                  (resource, train_id, task_id, attempt_id, mode, instance_id,
+                   pid, host, target_id, acquired_at, heartbeat_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+               (list canon train-id task-id attempt-id mode-str instance-id
+                     eff-pid eff-host target-id
+                     (if same-p (plist-get holder :acquired-at) ts)
+                     ts exp))
+              (sqlite-execute conn "COMMIT")
+              (list :granted t
+                    :reclaimed (and stale-p t)
+                    :renewed (and same-p t)
+                    :resource canon
+                    :expires-at exp)))))
+      (error
+       (ignore-errors (sqlite-execute conn "ROLLBACK"))
+       (signal (car err) (cdr err))))))
+
+(cl-defun agent-shell-queue-db-heartbeat-lease
+    (resource attempt-id &key now (ttl 120))
+  "Refresh heartbeat and expiration for RESOURCE lease held by ATTEMPT-ID.
+Returns non-nil when a matching lease was updated."
+  (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (canon (if (and (stringp resource) (file-name-absolute-p resource))
+                    (directory-file-name (expand-file-name resource))
+                  resource))
+         (ts (or now (float-time)))
+         (exp (+ ts ttl))
+         (row (sqlite-select
+               conn
+               "SELECT 1 FROM fleet_leases WHERE resource = ? AND attempt_id = ?"
+               (list canon attempt-id))))
+    (when row
+      (sqlite-execute
+       conn
+       "UPDATE fleet_leases SET heartbeat_at = ?, expires_at = ?
+        WHERE resource = ? AND attempt_id = ?"
+       (list ts exp canon attempt-id))
+      t)))
+
+(defun agent-shell-queue-db-release-lease (resource attempt-id)
+  "Release RESOURCE lease if currently held by ATTEMPT-ID."
+  (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (canon (if (and (stringp resource) (file-name-absolute-p resource))
+                    (directory-file-name (expand-file-name resource))
+                  resource))
+         (row (sqlite-select
+               conn
+               "SELECT 1 FROM fleet_leases WHERE resource = ? AND attempt_id = ?"
+               (list canon attempt-id))))
+    (when row
+      (sqlite-execute
+       conn
+       "DELETE FROM fleet_leases WHERE resource = ? AND attempt_id = ?"
+       (list canon attempt-id))
+      t)))
+
+(defun agent-shell-queue-db-list-leases ()
+  "Return all active rows from `fleet_leases' as plists."
+  (let ((rows (sqlite-select
+               (agent-shell-queue-db--ensure-connection)
+               (concat "SELECT resource, train_id, task_id, attempt_id, mode, "
+                       "instance_id, pid, host, target_id, acquired_at, "
+                       "heartbeat_at, expires_at FROM fleet_leases "
+                       "ORDER BY resource ASC"))))
+    (seq-map #'agent-shell-queue-db--row-to-lease rows)))
+
+(cl-defun agent-shell-queue-db-reclaim-stale-leases (&key now host liveness-fn)
+  "Delete expired or dead-PID leases from `fleet_leases'.
+Returns list of reclaimed lease plists."
+  (let* ((conn (agent-shell-queue-db--ensure-connection))
+         (ts (or now (float-time)))
+         (eff-host (or host (system-name)))
+         (reclaimed nil))
+    (seq-do
+     (lambda (lease)
+       (when (agent-shell-queue-db--lease-stale-p lease ts eff-host liveness-fn)
+         (sqlite-execute conn "DELETE FROM fleet_leases WHERE resource = ?"
+                         (list (plist-get lease :resource)))
+         (push lease reclaimed)))
+     (agent-shell-queue-db-list-leases))
+    (nreverse reclaimed)))
+
+;; Cross-instance fleet instance registry
+
+(cl-defun agent-shell-queue-db-register-instance
+    (&key instance-id role pid host target-id mcp-port socket-path
+          (status 'active) now)
+  "Insert or update an instance record in `fleet_instances'."
+  (unless (and (stringp instance-id) (not (string-empty-p instance-id)))
+    (user-error "Instance :instance-id must be a non-empty string"))
+  (let ((ts (or now (float-time))))
+    (sqlite-execute
+     (agent-shell-queue-db--ensure-connection)
+     "INSERT OR REPLACE INTO fleet_instances
+        (instance_id, role, pid, host, target_id, mcp_port,
+         socket_path, status, started_at, heartbeat_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+     (list instance-id
+           (agent-shell-queue-db--symbol-or-string role)
+           (or pid (emacs-pid))
+           (or host (system-name))
+           target-id
+           mcp-port
+           socket-path
+           (agent-shell-queue-db--symbol-or-string status)
+           ts ts))
+    instance-id))
+
+(defun agent-shell-queue-db-heartbeat-instance (instance-id &optional now status)
+  "Update heartbeat timestamp (and optional STATUS) for INSTANCE-ID."
+  (let ((ts (or now (float-time)))
+        (conn (agent-shell-queue-db--ensure-connection)))
+    (if status
+        (sqlite-execute
+         conn
+         "UPDATE fleet_instances SET heartbeat_at = ?, status = ?
+          WHERE instance_id = ?"
+         (list ts (agent-shell-queue-db--symbol-or-string status) instance-id))
+      (sqlite-execute
+       conn
+       "UPDATE fleet_instances SET heartbeat_at = ? WHERE instance_id = ?"
+       (list ts instance-id)))
+    t))
+
+(defun agent-shell-queue-db-list-instances ()
+  "Return all registered fleet instances as plists."
+  (let ((rows (sqlite-select
+               (agent-shell-queue-db--ensure-connection)
+               (concat "SELECT instance_id, role, pid, host, target_id, "
+                       "mcp_port, socket_path, status, started_at, "
+                       "heartbeat_at FROM fleet_instances "
+                       "ORDER BY instance_id ASC"))))
+    (seq-map
+     (lambda (row)
+       (list :instance-id (nth 0 row)
+             :role (agent-shell-queue-db--parse-symbol (nth 1 row))
+             :pid (nth 2 row)
+             :host (nth 3 row)
+             :target-id (nth 4 row)
+             :mcp-port (nth 5 row)
+             :socket-path (nth 6 row)
+             :status (agent-shell-queue-db--parse-symbol (nth 7 row))
+             :started-at (nth 8 row)
+             :heartbeat-at (nth 9 row)))
+     rows)))
+
+(defun agent-shell-queue-db-unregister-instance (instance-id)
+  "Remove INSTANCE-ID from `fleet_instances'."
+  (sqlite-execute
+   (agent-shell-queue-db--ensure-connection)
+   "DELETE FROM fleet_instances WHERE instance_id = ?"
+   (list instance-id)))
 
 ;; Done-log hook (optional: record completed items in a separate DB table)
 

@@ -22,6 +22,7 @@
 (declare-function agent-shell-queue-item-id "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-item-outcome "agent-shell-queue-core" (item))
 (declare-function agent-shell-queue-item-response "agent-shell-queue-core" (item))
+(defvar sprite-instance-id)
 
 ;;; Configuration
 
@@ -54,8 +55,17 @@
 (defvar agent-shell-queue-dispatcher--rr-cursor 0
   "Round-robin offset across eligible active trains.")
 
+(defvar agent-shell-queue-dispatcher-lease-backend nil
+  "Optional cross-instance lease backend plist.
+Supports keys `:acquire', `:release', `:heartbeat', `:reclaim', and `:list'.")
+
+(defcustom agent-shell-queue-dispatcher-lease-ttl 120
+  "Default lease TTL in seconds before stale-lease reclamation applies."
+  :type 'integer
+  :group 'agent-shell-queue)
+
 (defvar agent-shell-queue-dispatcher--resource-leases (make-hash-table :test #'equal)
-  "Map of canonical resource path to (:train-id :task-id :attempt-id :mode).")
+  "Map of canonical resource path to lease metadata plist.")
 
 (defvar agent-shell-queue-dispatcher--effect-handlers (make-hash-table :test #'eq)
   "Map of effect kind symbol to handler function (lambda (effect train) ...).")
@@ -97,31 +107,124 @@ or `ambiguous' (with `:items')."
 
 ;;; Canonical Resource Leases
 
-(defun agent-shell-queue-dispatcher-acquire-lease (resource train-id task-id attempt-id
-                                                            &optional read-only)
+(defun agent-shell-queue-dispatcher--canonical-resource (resource)
+  "Return canonical path string for absolute RESOURCE, or RESOURCE as-is."
+  (if (and (stringp resource) (file-name-absolute-p resource))
+      (directory-file-name (expand-file-name resource))
+    resource))
+
+(defun agent-shell-queue-dispatcher--lease-expired-p (holder now liveness-fn)
+  "Return non-nil when in-memory lease HOLDER is expired or dead at NOW."
+  (let ((expires (plist-get holder :expires-at))
+        (pid (plist-get holder :pid))
+        (check (or liveness-fn #'agent-shell-queue-train--pid-alive-p)))
+    (or (and (numberp expires) (<= expires now))
+        (and (integerp pid) (> pid 0) (not (funcall check pid))))))
+
+(defun agent-shell-queue-dispatcher-acquire-lease
+    (resource train-id task-id attempt-id &optional read-only meta)
   "Acquire a resource lease on RESOURCE for ATTEMPT-ID.
-When READ-ONLY is non-nil, succeeds without taking an exclusive mutation lease.
-Returns non-nil if lease was granted."
+When READ-ONLY is non-nil, succeeds without taking an exclusive mutation
+lease.  Optional META plist supplies `:instance-id', `:pid', `:target-id',
+`:now', `:ttl', and `:liveness-fn'.  Returns non-nil if lease was granted."
   (if read-only
       t
-    (let* ((canon (if (and (stringp resource) (file-name-absolute-p resource))
-                      (directory-file-name (expand-file-name resource))
-                    resource))
-           (holder (map-elt agent-shell-queue-dispatcher--resource-leases canon)))
-      (when (or (null holder) (equal (plist-get holder :attempt-id) attempt-id))
-        (setf (map-elt agent-shell-queue-dispatcher--resource-leases canon)
-              (list :train-id train-id :task-id task-id :attempt-id attempt-id :mode 'mutating))
-        t))))
+    (let* ((canon (agent-shell-queue-dispatcher--canonical-resource resource))
+           (now (or (plist-get meta :now) (float-time)))
+           (ttl (or (plist-get meta :ttl) agent-shell-queue-dispatcher-lease-ttl))
+           (inst-id (or (plist-get meta :instance-id)
+                        (and (boundp 'sprite-instance-id) sprite-instance-id)
+                        (system-name)))
+           (pid (or (plist-get meta :pid) (emacs-pid)))
+           (target-id (plist-get meta :target-id))
+           (backend-fn (plist-get agent-shell-queue-dispatcher-lease-backend
+                                  :acquire)))
+      (if (functionp backend-fn)
+          (let ((res (apply backend-fn canon train-id task-id attempt-id
+                            :mode 'mutating
+                            :instance-id inst-id
+                            :pid pid
+                            :target-id target-id
+                            :now now
+                            :ttl ttl
+                            (when-let* ((lf (plist-get meta :liveness-fn)))
+                              (list :liveness-fn lf)))))
+            (when (plist-get res :granted)
+              (setf (map-elt agent-shell-queue-dispatcher--resource-leases canon)
+                    (list :train-id train-id
+                          :task-id task-id
+                          :attempt-id attempt-id
+                          :mode 'mutating
+                          :instance-id inst-id
+                          :pid pid
+                          :target-id target-id
+                          :heartbeat-at now
+                          :expires-at (+ now ttl)))
+              t))
+        (let* ((holder (map-elt agent-shell-queue-dispatcher--resource-leases canon))
+               (stale-p (and holder
+                             (agent-shell-queue-dispatcher--lease-expired-p
+                              holder now (plist-get meta :liveness-fn)))))
+          (when (or (null holder)
+                    stale-p
+                    (equal (plist-get holder :attempt-id) attempt-id))
+            (setf (map-elt agent-shell-queue-dispatcher--resource-leases canon)
+                  (list :train-id train-id
+                        :task-id task-id
+                        :attempt-id attempt-id
+                        :mode 'mutating
+                        :instance-id inst-id
+                        :pid pid
+                        :target-id target-id
+                        :heartbeat-at now
+                        :expires-at (+ now ttl)))
+            t))))))
 
 (defun agent-shell-queue-dispatcher-release-lease (resource attempt-id)
   "Release mutation lease on RESOURCE if held by ATTEMPT-ID."
-  (let* ((canon (if (and (stringp resource) (file-name-absolute-p resource))
-                    (directory-file-name (expand-file-name resource))
-                  resource))
-         (holder (map-elt agent-shell-queue-dispatcher--resource-leases canon)))
-    (when (and holder (equal (plist-get holder :attempt-id) attempt-id))
-      (map-delete agent-shell-queue-dispatcher--resource-leases canon)
-      t)))
+  (let* ((canon (agent-shell-queue-dispatcher--canonical-resource resource))
+         (backend-fn (plist-get agent-shell-queue-dispatcher-lease-backend
+                                :release))
+         (holder (map-elt agent-shell-queue-dispatcher--resource-leases canon))
+         (mem-released (when (and holder
+                                  (equal (plist-get holder :attempt-id) attempt-id))
+                         (map-delete agent-shell-queue-dispatcher--resource-leases canon)
+                         t))
+         (db-released (when (functionp backend-fn)
+                        (funcall backend-fn canon attempt-id))))
+    (or mem-released db-released)))
+
+(cl-defun agent-shell-queue-dispatcher-reclaim-stale-leases (&key now liveness-fn)
+  "Reclaim expired or dead-PID leases from memory and optional backend."
+  (let* ((ts (or now (float-time)))
+         (reclaimed nil)
+         (backend-fn (plist-get agent-shell-queue-dispatcher-lease-backend
+                                :reclaim)))
+    (map-do (lambda (res holder)
+              (when (agent-shell-queue-dispatcher--lease-expired-p
+                     holder ts liveness-fn)
+                (push (cons res holder) reclaimed)))
+            agent-shell-queue-dispatcher--resource-leases)
+    (seq-do (lambda (pair)
+              (map-delete agent-shell-queue-dispatcher--resource-leases
+                          (car pair)))
+            reclaimed)
+    (if (functionp backend-fn)
+        (funcall backend-fn :now ts :liveness-fn liveness-fn)
+      (seq-map (lambda (pair)
+                 (plist-put (copy-sequence (cdr pair)) :resource (car pair)))
+               (nreverse reclaimed)))))
+
+(defun agent-shell-queue-dispatcher-list-leases ()
+  "Return active mutation leases from the backend when enabled, else memory."
+  (if-let* ((backend-fn (plist-get agent-shell-queue-dispatcher-lease-backend
+                                   :list)))
+      (funcall backend-fn)
+    (let (out)
+      (map-do (lambda (res holder)
+                (push (plist-put (copy-sequence holder) :resource res) out))
+              agent-shell-queue-dispatcher--resource-leases)
+      (nreverse out))))
 
 (defun agent-shell-queue-dispatcher--active-lease-count ()
   "Return number of currently held exclusive mutation leases."

@@ -20,9 +20,17 @@
 
 ;;; Configuration and In-Memory Coordinator State
 
+(defcustom agent-shell-queue-fleet-directory nil
+  "Optional instance-neutral shared fleet directory for cross-instance state.
+When non-nil, durable trains resolve under its `trains/' subdirectory instead
+of per-instance `sprite-state-path'."
+  :type '(choice (const :tag "Per-instance default" nil) directory)
+  :group 'agent-shell-queue)
+
 (defvar agent-shell-queue-train-state-dir nil
   "Optional override directory for durable train persistence.
-When nil, resolved lazily via `sprite-state-path' or `user-emacs-directory'.")
+When nil, resolves via `agent-shell-queue-fleet-directory',
+`sprite-state-path', or `user-emacs-directory'.")
 
 (defvar agent-shell-queue-train--store (make-hash-table :test #'equal)
   "In-memory map of train ID string to train aggregate plist.")
@@ -42,6 +50,8 @@ When nil, resolved lazily via `sprite-state-path' or `user-emacs-directory'.")
 (defun agent-shell-queue-train-state-directory ()
   "Return the resolved state directory path for durable trains."
   (or agent-shell-queue-train-state-dir
+      (when agent-shell-queue-fleet-directory
+        (expand-file-name "trains" agent-shell-queue-fleet-directory))
       (if (fboundp 'sprite-state-path)
           (sprite-state-path "asq-trains")
         (expand-file-name "asq-trains" user-emacs-directory))))
