@@ -25,6 +25,7 @@
 (require 'agent-shell-queue-ui)
 (require 'agent-shell-queue-train-ui)
 (require 'agent-shell-queue-plan)
+(require 'agent-shell-queue-plan-close)
 (require 'agent-shell-queue-org)
 (require 'agent-shell-queue-desktop)
 
@@ -96,6 +97,7 @@ Used by `agent-shell-queue-global-mode'.")
   (keymap-set agent-shell-mode-map "<remap> <rename-buffer>" #'agent-shell-menu-name-buffer)
   (keymap-set agent-shell-mode-map "<remap> <shell-maker-rename-buffer>" #'agent-shell-menu-name-buffer)
   (agent-shell-queue-ui-install-nerd-icons)
+  (agent-shell-queue-plan-close-install-hook)
   (agent-shell-queue-desktop-enable))
 
 (defun agent-shell-queue--disable-integrations ()
@@ -111,6 +113,7 @@ Used by `agent-shell-queue-global-mode'.")
   (keymap-unset agent-shell-mode-map "<remap> <rename-buffer>" t)
   (keymap-unset agent-shell-mode-map "<remap> <shell-maker-rename-buffer>" t)
   (agent-shell-queue-ui-uninstall-nerd-icons)
+  (agent-shell-queue-plan-close-uninstall-hook)
   (agent-shell-queue-desktop-disable)
   (agent-shell-queue-global--revert-settings))
 

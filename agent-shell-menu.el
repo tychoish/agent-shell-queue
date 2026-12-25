@@ -57,6 +57,7 @@
 (declare-function org-end-of-subtree "org")
 (defvar org-capture-last-stored-marker)
 (defvar org-capture-mode)
+(declare-function agent-shell-queue-close-active-plan "agent-shell-queue-plan-close")
 (declare-function agent-shell-queue-buffer-open "agent-shell-queue-ui")
 (declare-function agent-shell-queue-buffer-switch "agent-shell-queue-ui")
 (declare-function agent-shell-queue-enqueue "agent-shell-queue-ui")
@@ -1244,7 +1245,9 @@ Keys are assigned as 1, 2, 3… in button order."
     ("ot" "Dispatch Org task" agent-shell-workflow-dispatch-org-task
      :if agent-shell-menu--workflow-select-available-p)
     ("wg" "Group workflow" agent-shell-workflow-select-group
-     :if agent-shell-menu--workflow-select-available-p)]
+     :if agent-shell-menu--workflow-select-available-p)
+    ("wp" "Close active plan" agent-shell-queue-close-active-plan
+     :if agent-shell-menu--queue-available-p)]
    ["Queue" :if agent-shell-menu--queue-available-p
     ("qq" "Open queue" agent-shell-queue-buffer-open)
     ("qb" "Switch to queue" agent-shell-queue-buffer-switch)
