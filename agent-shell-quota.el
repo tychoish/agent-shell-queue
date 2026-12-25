@@ -73,6 +73,11 @@
   :type 'number
   :group 'agent-shell-quota)
 
+(defcustom agent-shell-quota-exhausted-threshold 98
+  "Percentage at or above which a provider is considered quota-exhausted."
+  :type 'number
+  :group 'agent-shell-quota)
+
 (defcustom agent-shell-quota-bar-width 10
   "Character width of the utilization progress bar."
   :type 'integer
@@ -852,6 +857,62 @@ seconds.  Click to open a report popup; right-click to open the quota menu."
                               (seq-filter #'numberp))))
     (when percents
       (apply #'max percents))))
+
+(defun agent-shell-quota--entry-next-reset (entry)
+  "Return earliest positive `resets-at' epoch across ENTRY's windows, or nil."
+  (let ((resets (thread-last (agent-shell-quota-entry-windows entry)
+                             (seq-map #'agent-shell-quota-window-resets-at)
+                             (seq-filter (lambda (r) (and (numberp r) (> r 0)))))))
+    (when resets
+      (apply #'min resets))))
+
+;;;###autoload
+(cl-defun agent-shell-quota-provider-status (provider &key now max-age)
+  "Return cached quota status plist for PROVIDER without spawning I/O.
+Reads strictly from `agent-shell-quota--cache'.  Returns keys `:provider',
+`:status', `:peak-percent', `:remaining-percent', `:exhausted-p',
+`:throttled-p', `:stale-p', `:resets-at', and `:fetched-at'."
+  (let* ((prov (if (symbolp provider) (symbol-name provider) provider))
+         (entry (map-elt agent-shell-quota--cache prov))
+         (ts (or now (float-time))))
+    (if (null entry)
+        (list :provider prov
+              :status 'unknown
+              :peak-percent nil
+              :remaining-percent nil
+              :exhausted-p nil
+              :throttled-p nil
+              :stale-p t
+              :resets-at nil
+              :fetched-at nil)
+      (let* ((st (agent-shell-quota-entry-status entry))
+             (peak (and (eq st 'ok) (agent-shell-quota--entry-peak-percent entry)))
+             (fetched (agent-shell-quota-entry-fetched-at entry))
+             (stale (and max-age (or (null fetched) (> (- ts fetched) max-age))))
+             (exhausted (and (numberp peak)
+                             (>= peak agent-shell-quota-exhausted-threshold)))
+             (throttled (and (numberp peak)
+                             (>= peak agent-shell-quota-critical-threshold))))
+        (list :provider prov
+              :status st
+              :peak-percent peak
+              :remaining-percent (when (numberp peak) (max 0.0 (- 100.0 peak)))
+              :exhausted-p exhausted
+              :throttled-p throttled
+              :stale-p (and stale t)
+              :resets-at (agent-shell-quota--entry-next-reset entry)
+              :fetched-at fetched)))))
+
+;;;###autoload
+(cl-defun agent-shell-quota-provider-available-p
+    (provider &key allow-throttled now max-age)
+  "Return non-nil when cached quota for PROVIDER permits dispatching work.
+Unknown or stale entries return non-nil unless exhausted or throttled
+\(when ALLOW-THROTTLED is nil)."
+  (let ((st (agent-shell-quota-provider-status provider :now now :max-age max-age)))
+    (and (not (plist-get st :exhausted-p))
+         (or allow-throttled (not (plist-get st :throttled-p)))
+         (not (eq (plist-get st :status) 'error)))))
 
 (defun agent-shell-quota--buffer-provider ()
   "Return the configured quota provider for the current `agent-shell' buffer."
