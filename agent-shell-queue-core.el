@@ -2238,20 +2238,34 @@ feedback (see `agent-shell-queue-stall-timeout')."
       (:display (display-buffer buf))
       (_ nil))))
 
-(defun agent-shell-queue--spawn-shell (dir providers display fork-session-id config item-id)
+(defun agent-shell-queue--spawn-shell (dir providers display fork-session-id config item-id
+                                           &optional spec)
   "Spawn a new `agent-shell' buffer in DIR using CONFIG or PROVIDERS.
 DISPLAY controls visibility; FORK-SESSION-ID forks an existing session.
-ITEM-ID is appended to default `agent-shell-new-shell' buffer names."
+ITEM-ID is appended to default `agent-shell-new-shell' buffer names.
+Optional SPEC plist may specify `:permission-profile', `:role',
+`:sandbox-active', `:mcp-url', `:mcp-headers', and `:mcp-token'."
   (let* ((canon-dir (agent-shell-queue--canonicalize-dir dir))
          (before-bufs (when (fboundp 'agent-shell-buffers) (agent-shell-buffers)))
          (default-directory canon-dir)
+         (profile (plist-get spec :permission-profile))
+         (base-config (or config
+                          (agent-shell-queue--resolve-agent-config providers)))
+         (eff-config (if (and base-config profile
+                              (fboundp 'agent-shell-queue-permissions-wrap-agent-config))
+                         (agent-shell-queue-permissions-wrap-agent-config
+                          base-config profile
+                          :worktree canon-dir
+                          :mcp-url (plist-get spec :mcp-url)
+                          :mcp-headers (plist-get spec :mcp-headers)
+                          :sandbox-cmd (plist-get spec :sandbox-cmd))
+                       base-config))
          (buf (cond
                (agent-shell-queue-shell-creator-function
                 (funcall agent-shell-queue-shell-creator-function
-                         canon-dir providers display fork-session-id config))
-               ((and (or config fork-session-id) (fboundp 'agent-shell--start))
-                (agent-shell--start :config (or config
-                                                (agent-shell-queue--resolve-agent-config providers))
+                         canon-dir providers display fork-session-id eff-config))
+               ((and (or eff-config fork-session-id) (fboundp 'agent-shell--start))
+                (agent-shell--start :config eff-config
                                     :cwd canon-dir
                                     :session-strategy 'new
                                     :fork-session-id fork-session-id
@@ -2264,6 +2278,14 @@ ITEM-ID is appended to default `agent-shell-new-shell' buffer names."
                   (seq-find (lambda (b) (not (memq b before-bufs)))
                             (agent-shell-buffers)))))
     (when (buffer-live-p buf)
+      (when (and profile (fboundp 'agent-shell-queue-permissions-apply-buffer))
+        (agent-shell-queue-permissions-apply-buffer
+         buf profile
+         :worktree canon-dir
+         :sandbox-active (plist-get spec :sandbox-active)
+         :headless (eq display :background)
+         :mcp-role (plist-get spec :role)
+         :mcp-token (plist-get spec :mcp-token)))
       (agent-shell-queue--apply-display-policy buf display))
     buf))
 
@@ -2302,7 +2324,7 @@ Returns (BUF . REUSED-P), or nil when provisioning fails or is deferred."
          (when-let* ((buf (agent-shell-queue--spawn-shell
                            target-dir providers display nil
                            (agent-shell-queue--resolve-agent-config providers)
-                           item-id)))
+                           item-id spec)))
            (cons buf nil))))
       ('fork
        (let* ((src-buf (agent-shell-queue--resolve-fork-source
@@ -2316,11 +2338,11 @@ Returns (BUF . REUSED-P), or nil when provisioning fails or is deferred."
          (cond
           ((and (buffer-live-p src-buf) session-id supports-fork)
            (when-let* ((buf (agent-shell-queue--spawn-shell
-                             target-dir providers display session-id cfg item-id)))
+                             target-dir providers display session-id cfg item-id spec)))
              (cons buf nil)))
           ((eq (plist-get spec :fork-fallback) 'new)
            (when-let* ((buf (agent-shell-queue--spawn-shell
-                             target-dir providers display nil cfg item-id)))
+                             target-dir providers display nil cfg item-id spec)))
              (cons buf nil)))
           (t
            (setf (agent-shell-queue-item-status item) 'blocked.skip)
@@ -2336,14 +2358,14 @@ Returns (BUF . REUSED-P), or nil when provisioning fails or is deferred."
        (when-let* ((buf (agent-shell-queue--spawn-shell
                          target-dir providers display nil
                          (agent-shell-queue--resolve-agent-config providers)
-                         item-id)))
+                         item-id spec)))
          (cons buf nil)))
       (_
        (when (and bucket-name (agent-shell-queue--dir-bucket-p bucket-name))
          (when-let* ((buf (agent-shell-queue--spawn-shell
                            target-dir providers display nil
                            (agent-shell-queue--resolve-agent-config providers)
-                           item-id)))
+                           item-id spec)))
            (cons buf nil)))))))
 
 (defun agent-shell-queue--rebucket-item (item old-bucket new-bucket)
