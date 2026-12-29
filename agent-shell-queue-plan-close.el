@@ -12,16 +12,16 @@
 ;; inline, single-click closeout fragment (`[Close Plan]', `[Sweep & Close]',
 ;; `[Open Plan]') when all plan tasks are DONE and `#+execution_status:' is
 ;; not yet `complete'.  Clicking a closeout button calls
-;; `denote-mcp-notes-close' directly with zero LLM roundtrip.
+;; `denote-workflow-notes-close' directly with zero LLM roundtrip.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 
-(declare-function denote-mcp-notes-close "denote-workflow-notes"
+(declare-function denote-workflow-notes-close "denote-workflow-notes"
                   (note &rest args))
-(declare-function denote-mcp-notes-plan-close-status "denote-workflow-notes"
+(declare-function denote-workflow-notes-plan-close-status "denote-workflow-notes"
                   (note))
 (declare-function denote-mcp--find-file "denote-mcp" (identifier))
 (declare-function agent-shell-ui-make-fragment-model "agent-shell-ui"
@@ -151,14 +151,14 @@ Uses LABEL as the left header and BODY as the rendered text/buttons."
 (defun agent-shell-queue-plan-close--execute (buf plan-id file sweep-p)
   "Execute direct closeout for PLAN-ID (FILE) from BUF.
 When SWEEP-P is non-nil, pass `:resolve-questions t'."
-  (if (not (fboundp 'denote-mcp-notes-close))
+  (if (not (fboundp 'denote-workflow-notes-close))
       (agent-shell-queue-plan-close--render-fragment
        buf plan-id
        (format "Plan %s — closeout unavailable" plan-id)
-       (concat "denote-mcp-notes-close is not loaded. Load denote-mcp to close.\n"
+       (concat "denote-workflow-notes-close is not loaded. Load denote-mcp to close.\n"
                (agent-shell-queue-plan-close--build-buttons buf plan-id file)))
     (condition-case err
-        (let* ((res (denote-mcp-notes-close (or file plan-id)
+        (let* ((res (denote-workflow-notes-close (or file plan-id)
                                             :confirmed t
                                             :resolve-questions (and sweep-p t)
                                             :close-agenda t
@@ -205,8 +205,8 @@ With prefix argument SWEEP-P, sweep unresolved questions to ANSWERED."
   (let ((plan-id agent-shell-queue-active-plan-id))
     (unless (and (stringp plan-id) (not (string-empty-p plan-id)))
       (user-error "No active Denote plan associated with this buffer"))
-    (let ((file (and (fboundp 'denote-mcp-notes-plan-close-status)
-                     (plist-get (denote-mcp-notes-plan-close-status plan-id)
+    (let ((file (and (fboundp 'denote-workflow-notes-plan-close-status)
+                     (plist-get (denote-workflow-notes-plan-close-status plan-id)
                                 :file))))
       (agent-shell-queue-plan-close--execute
        (current-buffer) plan-id file sweep-p))))
@@ -219,9 +219,9 @@ With prefix argument SWEEP-P, sweep unresolved questions to ANSWERED."
                                          target)))
         (when (and (stringp plan-id)
                    (not (string-empty-p plan-id))
-                   (fboundp 'denote-mcp-notes-plan-close-status))
+                   (fboundp 'denote-workflow-notes-plan-close-status))
           (condition-case err
-              (let ((info (denote-mcp-notes-plan-close-status plan-id)))
+              (let ((info (denote-workflow-notes-plan-close-status plan-id)))
                 (when (plist-get info :ready)
                   (let* ((file (plist-get info :file))
                          (qcount (or (plist-get info :question-count) 0))
