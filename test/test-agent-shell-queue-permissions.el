@@ -91,6 +91,31 @@
                            :decision)
                 'allow))))
 
+(ert-deftest test-asq-permissions-symlink-escape-denied ()
+  "Symlinks inside a worktree pointing outside must be denied."
+  (let* ((outside (make-temp-file "asq-outside-" t))
+         (wt (make-temp-file "asq-wt-" t))
+         (link (expand-file-name "escape" wt)))
+    (unwind-protect
+        (progn
+          (make-symbolic-link outside link)
+          (should (eq (plist-get (agent-shell-queue-permissions-evaluate
+                                  'leaf-worktree
+                                  (list :kind "edit"
+                                        :paths (list (expand-file-name "pwn.el" link)))
+                                  :worktree wt)
+                                 :decision)
+                      'deny))
+          (should (eq (plist-get (agent-shell-queue-permissions-evaluate
+                                  'leaf-worktree
+                                  (list :kind "edit"
+                                        :paths (list (expand-file-name "ok.el" wt)))
+                                  :worktree wt)
+                                 :decision)
+                      'allow)))
+      (delete-directory wt t)
+      (delete-directory outside t))))
+
 (ert-deftest test-asq-permissions-sandboxed-fail-closed ()
   (should (eq (plist-get (agent-shell-queue-permissions-evaluate
                           'leaf-sandboxed '(:kind "edit") :sandbox-active nil)

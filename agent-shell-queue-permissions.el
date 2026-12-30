@@ -129,12 +129,14 @@
              (stringp worktree)
              (not (string-empty-p worktree))
              (not (agent-shell-queue-permissions--path-traversal-p path)))
-    (let* ((root (file-name-as-directory (expand-file-name worktree)))
+    (let* ((root (file-name-as-directory
+                  (file-truename (expand-file-name worktree))))
            (expanded (if (file-name-absolute-p path)
                          (expand-file-name path)
-                       (expand-file-name path root))))
-      (or (equal (directory-file-name expanded) (directory-file-name root))
-          (string-prefix-p root expanded)))))
+                       (expand-file-name path root)))
+           (real (file-truename expanded)))
+      (or (equal (directory-file-name real) (directory-file-name root))
+          (string-prefix-p root real)))))
 
 (defun agent-shell-queue-permissions--destructive-command-p (command)
   "Return non-nil when COMMAND matches a denied destructive command pattern."
