@@ -298,6 +298,7 @@ Returns plist with `:registered' and `:unregistered' target ID lists."
              :session-id sid
              :cwd (plist-get rec :directory)
              :runtime (plist-get rec :runtime)
+             :runtime-meta (plist-get rec :runtime-meta)
              :instance-id (plist-get rec :instance-id)
              :target-id (plist-get rec :target-id)
              :role (plist-get rec :role)
