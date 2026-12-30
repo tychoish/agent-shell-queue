@@ -120,9 +120,10 @@ Disabled by default so arbitrary Elisp cannot bypass pre-tool policy."
       "\\bgit[[:space:]]+reset\\b"
       "\\bgit[[:space:]]+checkout[[:space:]]+--\\b"
       "\\bgit[[:space:]]+clean\\b"
-      "\\bgit[[:space:]]+diff\\b.*\\(?:--no-index\\|--output\\)"
+      "\\bgit[[:space:]]+branch\\b.*\\(?:-[dDfMm]\\|--delete\\|--force\\|--move\\|--copy\\)"
+      "\\bgit[[:space:]]+\\(?:diff\\|show\\)\\b.*\\(?:--no-ind\\|--out\\|--ext-diff\\)"
       "--output\\b"
-      "\\bgit[[:space:]]+commit\\b.*\\(?:--no-ver\\|--amend\\|-[a-zA-Z]*n\\b\\)")
+      "\\bgit[[:space:]]+commit\\b.*\\(?:--no-ver\\|--ame\\|--file\\|--temp\\|--pathspec-from-file\\|-[a-zA-Z]*[nF]\\)")
      :mcp-enabled nil
      :max-tokens 1024
      :temperature 0.0
@@ -204,11 +205,16 @@ subject brief and direct; omit the body unless motivation is needed.")
 
 ;;; Preset Cache Helpers
 
+(defun agent-shell-queue-runtime-gptel--presets-need-load-p (force)
+  "Return non-nil when `gptel-agent' presets should be loaded now.
+FORCE requests an unconditional rescan."
+  (and (fboundp 'gptel-agent-update)
+       (or force (not agent-shell-queue-runtime-gptel--presets-loaded))))
+
 (defun agent-shell-queue-runtime-gptel-ensure-presets (&optional force)
   "Ensure `gptel-agent' presets are loaded once per process.
 When FORCE is non-nil, rescan preset directories unconditionally."
-  (when (and (fboundp 'gptel-agent-update)
-             (or force (not agent-shell-queue-runtime-gptel--presets-loaded)))
+  (when (agent-shell-queue-runtime-gptel--presets-need-load-p force)
     (gptel-agent-update)
     (setq agent-shell-queue-runtime-gptel--presets-loaded t))
   agent-shell-queue-runtime-gptel--presets-loaded)
@@ -251,8 +257,8 @@ Returns a plist containing `:prompt', `:system', `:tools',
 `:max-tokens', `:temperature', `:stream', and `:mcp-enabled'.
 
 For `commit-changes', embeds compact `git status -s' and capped
-`git diff' snapshots from GIT-DIR so the session needs minimal tool
-calls."
+`git diff' snapshots from GIT-DIR for minimal tool calls.  OBJECTIVE,
+CONTEXT, and DIFF-MAX-CHARS override prompt text and diff truncation."
   (let* ((spec (agent-shell-queue-runtime-gptel-get-task-profile task-profile))
          (cap (or diff-max-chars
                   agent-shell-queue-runtime-gptel-diff-max-chars))
@@ -375,52 +381,52 @@ calls."
   "Cleanup hook killing child processes when a headless buffer closes."
   (agent-shell-queue-runtime-gptel--kill-child-procs (current-buffer)))
 
+(defun agent-shell-queue-runtime-gptel--bash-sentinel
+    (owner-buf callback process _event)
+  "Handle exit/signal for async `Bash' PROCESS owned by OWNER-BUF.
+Invokes CALLBACK with sanitized output unless terminated during abort."
+  (when (memq (process-status process) '(exit signal))
+    (agent-shell-queue-runtime-gptel--untrack-process owner-buf process)
+    (let ((killed (map-elt agent-shell-queue-runtime-gptel--killed-procs
+                           process))
+          (pbuf (process-buffer process)))
+      (if killed
+          (when (buffer-live-p pbuf) (kill-buffer pbuf))
+        (let ((code (process-exit-status process))
+              (output (when (buffer-live-p pbuf)
+                        (with-current-buffer pbuf
+                          (when (fboundp 'gptel-agent--sanitize-buffer)
+                            (gptel-agent--sanitize-buffer "Bash"))
+                          (buffer-string)))))
+          (when (buffer-live-p pbuf) (kill-buffer pbuf))
+          (funcall callback
+                   (if (zerop code)
+                       (or output "")
+                     (format "Command failed with exit code %d:\n%s"
+                             code (or output "")))))))))
+
 (defun agent-shell-queue-runtime-gptel--make-bash-fn (owner-buf)
   "Return headless async `Bash' tool function tracked under OWNER-BUF."
   (lambda (callback command)
     (if (not (buffer-live-p owner-buf))
         (funcall callback "Error: session buffer is no longer live")
-      (let* ((default-directory (buffer-local-value 'default-directory owner-buf))
-             (out-buf (generate-new-buffer " *gptel-agent-bash*"))
-             (proc (make-process
-                    :name "gptel-agent-bash"
-                    :buffer out-buf
-                    :command (list "bash" "-c" command)
-                    :connection-type 'pipe
-                    :file-handler t
-                    :sentinel
-                    (lambda (process _event)
-                      (when (memq (process-status process) '(exit signal))
-                        (agent-shell-queue-runtime-gptel--untrack-process
-                         owner-buf process)
-                        (let ((killed (map-elt
-                                       agent-shell-queue-runtime-gptel--killed-procs
-                                       process))
-                              (pbuf (process-buffer process)))
-                          (if killed
-                              (when (buffer-live-p pbuf)
-                                (kill-buffer pbuf))
-                            (let ((code (process-exit-status process))
-                                  (output
-                                   (when (buffer-live-p pbuf)
-                                     (with-current-buffer pbuf
-                                       (when (fboundp 'gptel-agent--sanitize-buffer)
-                                         (gptel-agent--sanitize-buffer "Bash"))
-                                       (buffer-string)))))
-                              (when (buffer-live-p pbuf)
-                                (kill-buffer pbuf))
-                              (funcall
-                               callback
-                               (if (zerop code)
-                                   (or output "")
-                                 (format
-                                  "Command failed with exit code %d:\n%s"
-                                  code (or output ""))))))))))))
-        (agent-shell-queue-runtime-gptel--track-process owner-buf proc)
-        proc))))
+      (let ((default-directory (buffer-local-value 'default-directory owner-buf))
+            (out-buf (generate-new-buffer " *gptel-agent-bash*")))
+        (let ((proc (make-process
+                     :name "gptel-agent-bash"
+                     :buffer out-buf
+                     :command (list "bash" "-c" command)
+                     :connection-type 'pipe
+                     :file-handler t
+                     :sentinel
+                     (lambda (process event)
+                       (agent-shell-queue-runtime-gptel--bash-sentinel
+                        owner-buf callback process event)))))
+          (agent-shell-queue-runtime-gptel--track-process owner-buf proc)
+          proc)))))
 
 (defun agent-shell-queue-runtime-gptel--make-todowrite-fn (owner-buf)
-  "Return headless `TodoWrite' function avoiding overlays and header-line."
+  "Return headless `TodoWrite' function storing todos on OWNER-BUF."
   (lambda (todos)
     (when (buffer-live-p owner-buf)
       (with-current-buffer owner-buf
@@ -428,7 +434,7 @@ calls."
     t))
 
 (defun agent-shell-queue-runtime-gptel--make-agent-fn (owner-buf)
-  "Return headless `Agent' tool function routing subagents to fleet dispatch."
+  "Return headless `Agent' function dispatching children for OWNER-BUF."
   (lambda (callback subagent-type description prompt)
     (cond
      ((not (buffer-live-p owner-buf))
@@ -439,11 +445,15 @@ calls."
       (let* ((parent-id (buffer-local-value
                          'agent-shell-queue-runtime-gptel--session-id owner-buf))
              (dir (buffer-local-value 'default-directory owner-buf))
+             (policy (buffer-local-value
+                      'agent-shell-queue-runtime-gptel--policy owner-buf))
              (res (agent-shell-queue-dispatch-subagent
                    :objective (format "[%s] %s\n\n%s"
                                       subagent-type description prompt)
                    :directory dir
                    :parent-session-id parent-id
+                   :permission-profile (or (plist-get policy :profile-name)
+                                           'leaf-readonly)
                    :runtime 'gptel-agent)))
         (if (plist-get res :ok)
             (funcall callback
@@ -468,7 +478,7 @@ calls."
    :include (gptel-tool-include tool)))
 
 (defun agent-shell-queue-runtime-gptel--wrap-headless-tools (buf tools)
-  "Clone `Bash', `TodoWrite', and `Agent' in TOOLS with headless guards."
+  "Clone `Bash', `TodoWrite', and `Agent' in TOOLS with guards for BUF."
   (seq-map
    (lambda (tool)
      (let ((name (and (fboundp 'gptel-tool-name) (gptel-tool-name tool))))
@@ -497,32 +507,56 @@ calls."
   (or (cdr (assoc name agent-shell-queue-runtime-gptel--tool-kinds))
       "execute"))
 
+(defun agent-shell-queue-runtime-gptel--strip-diff-prefix (raw)
+  "Strip leading `a/' or `b/' from unified diff header path RAW."
+  (cond
+   ((string-prefix-p "a/" raw) (substring raw 2))
+   ((string-prefix-p "b/" raw) (substring raw 2))
+   (t raw)))
+
+(defun agent-shell-queue-runtime-gptel--diff-payload (name args)
+  "Return unified diff payload string for `Edit' tool NAME/ARGS, or nil.
+Upstream `gptel-agent' passes boolean `:diff t' with the patch in `:new_str'."
+  (when (equal name "Edit")
+    (let ((diff-flag (or (map-elt args :diff) (map-elt args 'diff)))
+          (new-str (or (map-elt args :new_str) (map-elt args 'new_str)))
+          (old-str (or (map-elt args :old_str) (map-elt args 'old_str))))
+      (cond
+       ((and (stringp diff-flag) (not (string-empty-p diff-flag))) diff-flag)
+       ((and diff-flag (not (eq diff-flag :json-false))
+             (or (null old-str) (eq old-str :json-false)))
+        (or new-str ""))
+       (t nil)))))
+
 (defun agent-shell-queue-runtime-gptel--extract-diff-paths (diff-str base-dir)
   "Extract target file paths from unified DIFF-STR resolved under BASE-DIR.
 Returns cons (VALID-P . PATHS); VALID-P is nil when malformed or escaping."
   (if (not (stringp diff-str))
-      (cons t nil)
-    (let ((paths nil)
-          (invalid nil)
-          (pos 0))
-      (while (and (not invalid)
-                  (string-match "^\\(?:---\\|\\+\\+\\+\\)[ \t]+\\([^\t\r\n]+\\)"
-                                diff-str pos))
-        (setq pos (match-end 0))
-        (let ((raw (string-trim (match-string 1 diff-str))))
-          (unless (equal raw "/dev/null")
-            (let ((rel (cond
-                        ((string-prefix-p "a/" raw) (substring raw 2))
-                        ((string-prefix-p "b/" raw) (substring raw 2))
-                        (t raw))))
-              (if (or (file-name-absolute-p rel)
-                      (agent-shell-queue-permissions--path-traversal-p rel))
-                  (setq invalid t)
-                (push (if (and (stringp base-dir) (not (string-empty-p base-dir)))
-                          (expand-file-name rel base-dir)
-                        rel)
-                      paths))))))
-      (cons (and (not invalid) (not (null paths))) (nreverse paths)))))
+      (cons nil nil)
+    (if (string-match-p "^\\(?:Index:\\|\\*\\*\\* \\)" diff-str)
+        (cons nil nil)
+      (let ((paths nil)
+            (invalid nil)
+            (pos 0))
+        (while (and (not invalid)
+                    (string-match "^\\(?:---\\|\\+\\+\\+\\)[ \t]+\\([^\t\r\n]+\\)"
+                                  diff-str pos))
+          (setq pos (match-end 0))
+          (let* ((raw (string-trim (match-string 1 diff-str)))
+                 (rel (agent-shell-queue-runtime-gptel--strip-diff-prefix raw)))
+            (cond
+             ((equal raw "/dev/null") nil)
+             ((or (string-prefix-p "\"" raw)
+                  (string-match-p "\\\\" raw)
+                  (file-name-absolute-p rel)
+                  (agent-shell-queue-permissions--path-traversal-p rel))
+              (setq invalid t))
+             (t
+              (push (if (and (stringp base-dir) (not (string-empty-p base-dir)))
+                        (expand-file-name rel base-dir)
+                      rel)
+                    paths)))))
+        (cons (and (not invalid) (not (null paths))) (nreverse paths))))))
 
 (defun agent-shell-queue-runtime-gptel--extract-tool-paths (name args)
   "Extract candidate file paths from tool NAME and ARGS plist."
@@ -545,26 +579,23 @@ Returns cons (VALID-P . PATHS); VALID-P is nil when malformed or escaping."
                             (stringp parent)
                             (stringp entry)
                             (expand-file-name entry parent)))
-         (diff-str (and (equal name "Edit")
-                        (or (map-elt args :diff) (map-elt args 'diff))))
+         (diff-str (agent-shell-queue-runtime-gptel--diff-payload name args))
+         (diff-base (and (stringp path)
+                         (file-name-directory (expand-file-name path))))
          (diff-info (and diff-str
                          (agent-shell-queue-runtime-gptel--extract-diff-paths
-                          diff-str
-                          (and (stringp path)
-                               (file-name-directory (expand-file-name path)))))))
+                          diff-str diff-base))))
     (delq nil (append (list file-path path filename write-joined mkdir-joined)
                       (cdr diff-info)))))
 
 (defun agent-shell-queue-runtime-gptel--unsafe-diff-p (name args)
-  "Return non-nil when `Edit' tool ARGS contain a malformed or escaping diff."
-  (when (equal name "Edit")
-    (let ((diff-str (or (map-elt args :diff) (map-elt args 'diff)))
-          (path (or (map-elt args :path) (map-elt args 'path))))
-      (when diff-str
-        (not (car (agent-shell-queue-runtime-gptel--extract-diff-paths
-                   diff-str
-                   (and (stringp path)
-                        (file-name-directory (expand-file-name path))))))))))
+  "Return non-nil when `Edit' tool NAME/ARGS carry a bad or escaping diff."
+  (when-let* ((diff-str (agent-shell-queue-runtime-gptel--diff-payload name args)))
+    (let* ((path (or (map-elt args :path) (map-elt args 'path)))
+           (base (and (stringp path)
+                      (file-name-directory (expand-file-name path)))))
+      (not (car (agent-shell-queue-runtime-gptel--extract-diff-paths
+                 diff-str base))))))
 
 (defun agent-shell-queue-runtime-gptel--command-segments (command)
   "Split shell COMMAND into trimmed segments across `&&', `||', `;', and `|'."
@@ -574,17 +605,23 @@ Returns cons (VALID-P . PATHS); VALID-P is nil when malformed or escaping."
            (split-string command "&&\\|||\\|[;\n|]" t))))
 
 (defun agent-shell-queue-runtime-gptel--unsafe-shell-meta-p (command)
-  "Return non-nil when COMMAND contains disallowed shell metacharacters."
+  "Return non-nil when COMMAND contains disallowed shell metacharacters.
+Rejects substitutions, ANSI-C quoting, redirects, lone `&', and any
+quoted/escaped flag tokens (both `-...' and `--...')."
   (let ((without-and (replace-regexp-in-string "&&" "" command)))
-    (or (string-match-p "\\$(\\|\\${\\|`\\|<(\\|>(\\|[><\r\0]" command)
-        (string-match-p "--[a-zA-Z-]*['\"\\\\]" command)
+    (or (string-match-p "\\$\\|`\\|<(\\|>(\\|[><\r\0]" command)
+        (string-match-p "\\(?:^\\|[[:space:]]\\)-[a-zA-Z0-9-]*['\"\\\\]" command)
         (string-match-p "&" without-and))))
+
+(defun agent-shell-queue-runtime-gptel--nonempty-string-p (val)
+  "Return non-nil when VAL is a non-blank string."
+  (and (stringp val) (not (string-empty-p (string-trim val)))))
 
 (defun agent-shell-queue-runtime-gptel--command-allowed-p
     (command allowed-rx denied-rx)
-  "Return cons (OK-P . REASON) checking COMMAND against regex lists."
+  "Return cons (OK-P . REASON) checking COMMAND against ALLOWED-RX/DENIED-RX."
   (cond
-   ((not (and (stringp command) (not (string-empty-p (string-trim command)))))
+   ((not (agent-shell-queue-runtime-gptel--nonempty-string-p command))
     (cons nil "invalid-command"))
    ((seq-some (lambda (rx) (string-match-p rx command)) denied-rx)
     (cons nil "task-command-denied"))
@@ -731,13 +768,19 @@ Returns cons (VALID-P . PATHS); VALID-P is nil when malformed or escaping."
 
 ;;; Metadata, Usage Normalization, and Configuration
 
+(defun agent-shell-queue-runtime-gptel--model-has-metadata-p (model)
+  "Return non-nil when symbol MODEL carries context or cost plist keys."
+  (and (symbolp model)
+       (let ((plist (symbol-plist model)))
+         (or (plist-member plist :context-window)
+             (plist-member plist :input-cost)
+             (plist-member plist :output-cost)))))
+
 (defun agent-shell-queue-runtime-gptel--model-plist ()
   "Return metadata plist for buffer-local `gptel-model' on `gptel-backend'."
   (cond
-   ((and (boundp 'gptel-model) (symbolp gptel-model)
-         (or (plist-member (symbol-plist gptel-model) :context-window)
-             (plist-member (symbol-plist gptel-model) :input-cost)
-             (plist-member (symbol-plist gptel-model) :output-cost)))
+   ((and (boundp 'gptel-model)
+         (agent-shell-queue-runtime-gptel--model-has-metadata-p gptel-model))
     (symbol-plist gptel-model))
    ((and (boundp 'gptel-backend) gptel-backend
          (boundp 'gptel-model) gptel-model
@@ -908,15 +951,19 @@ Returns cons (VALID-P . PATHS); VALID-P is nil when malformed or escaping."
         (with-demoted-errors "gptel-agent subscriber error: %S"
           (funcall (cddr sub) payload))))))
 
+(defun agent-shell-queue-runtime-gptel--start-position (start-token)
+  "Normalize START-TOKEN (marker, integer, or nil) to a buffer position."
+  (max (point-min)
+       (cond
+        ((markerp start-token) (marker-position start-token))
+        ((integerp start-token) start-token)
+        (t (point-min)))))
+
 (defun agent-shell-queue-runtime-gptel--extract-response (buf start-token)
-  "Extract only `gptel' = `response' text spans from START-TOKEN onward."
+  "Extract `gptel' = `response' spans in BUF from START-TOKEN onward."
   (when (buffer-live-p buf)
     (with-current-buffer buf
-      (let ((pos (max (point-min)
-                      (cond
-                       ((markerp start-token) (marker-position start-token))
-                       ((integerp start-token) start-token)
-                       (t (point-min)))))
+      (let ((pos (agent-shell-queue-runtime-gptel--start-position start-token))
             (end (point-max))
             chunks)
         (while (< pos end)
@@ -1008,6 +1055,13 @@ Returns starting buffer position integer for `extract-response'."
       (agent-shell-queue-runtime-gptel--kill-child-procs buf))
     t))
 
+(defun agent-shell-queue-runtime-gptel--append-steering (existing text)
+  "Append steering message TEXT to EXISTING value."
+  (cond
+   ((null existing) text)
+   ((listp existing) (append existing (list text)))
+   (t (list existing text))))
+
 (defun agent-shell-queue-runtime-gptel--steer (buf text)
   "Inject native mid-tool-loop steering TEXT into BUF's active FSM."
   (if (not (buffer-live-p buf))
@@ -1021,17 +1075,14 @@ Returns starting buffer position integer for `extract-response'."
                                   buf)))))
              (info (and fsm (fboundp 'gptel-fsm-info) (gptel-fsm-info fsm))))
         (if (and fsm info)
-            (let* ((existing (plist-get info :steering-message))
-                   (next (cond
-                          ((null existing) text)
-                          ((listp existing) (append existing (list text)))
-                          (t (list existing text)))))
+            (let ((next (agent-shell-queue-runtime-gptel--append-steering
+                         (plist-get info :steering-message) text)))
               (plist-put info :steering-message next)
               'steered)
           'unsupported)))))
 
 (defun agent-shell-queue-runtime-gptel--clear-context (buf &optional spec)
-  "Clear or compact conversation context in `gptel-agent' buffer BUF."
+  "Clear or compact context in `gptel-agent' buffer BUF per SPEC plist."
   (when (buffer-live-p buf)
     (with-current-buffer buf
       (if (eq (plist-get spec :mode) :compact)
@@ -1046,7 +1097,7 @@ Returns starting buffer position integer for `extract-response'."
         t))))
 
 (defun agent-shell-queue-runtime-gptel--fork (src-buf spec)
-  "Clone `gptel-agent' SRC-BUF with text properties and local settings."
+  "Clone `gptel-agent' SRC-BUF using SPEC plist with text properties/locals."
   (when (buffer-live-p src-buf)
     (let* ((name (generate-new-buffer-name
                   (or (plist-get spec :buffer-name)
@@ -1100,7 +1151,30 @@ Returns starting buffer position integer for `extract-response'."
         (add-hook 'kill-buffer-hook
                   #'agent-shell-queue-runtime-gptel--on-kill-buffer nil t))
       (when-let* ((profile (plist-get spec :permission-profile)))
-        (agent-shell-queue-runtime-gptel--apply-policy dst profile spec))
+        (let ((prev (buffer-local-value
+                     'agent-shell-queue-runtime-gptel--policy src-buf)))
+          (agent-shell-queue-runtime-gptel--apply-policy
+           dst profile
+           (list :worktree (or (plist-get spec :worktree)
+                               (plist-get prev :worktree))
+                 :sandbox-active (if (plist-member spec :sandbox-active)
+                                     (plist-get spec :sandbox-active)
+                                   (plist-get prev :sandbox-active))
+                 :headless (if (plist-member spec :headless)
+                               (plist-get spec :headless)
+                             (plist-get prev :headless))
+                 :allowed-tools (or (plist-get spec :allowed-tools)
+                                    (plist-get prev :allowed-tools))
+                 :denied-tools (or (plist-get spec :denied-tools)
+                                   (plist-get prev :denied-tools))
+                 :allowed-commands (or (plist-get spec :allowed-commands)
+                                       (plist-get prev :allowed-commands))
+                 :denied-command-regexps
+                 (or (plist-get spec :denied-command-regexps)
+                     (plist-get prev :denied-command-regexps))
+                 :stop-on-deny (if (plist-member spec :stop-on-deny)
+                                   (plist-get spec :stop-on-deny)
+                                 (plist-get prev :stop-on-deny))))))
       dst)))
 
 ;;; Transcript Persistence and Restore
@@ -1109,9 +1183,9 @@ Returns starting buffer position integer for `extract-response'."
   "Persist BUF to PATH using `gptel--save-state' and return metadata plist."
   (when (buffer-live-p buf)
     (with-current-buffer buf
-      (let* ((sid (or agent-shell-queue-runtime-gptel--session-id
-                      (replace-regexp-in-string "[^[:alnum:]_-]" "_"
-                                                (buffer-name buf))))
+      (let* ((raw-sid (or agent-shell-queue-runtime-gptel--session-id
+                          (buffer-name buf)))
+             (sid (replace-regexp-in-string "[^[:alnum:]_-]" "_" raw-sid))
              (target (or path
                          agent-shell-queue-runtime-gptel--transcript-path
                          (when agent-shell-queue-runtime-gptel-transcript-dir
@@ -1134,7 +1208,7 @@ Returns starting buffer position integer for `extract-response'."
 
 (defun agent-shell-queue-runtime-gptel-restore-transcript
     (runtime-meta &optional spec)
-  "Restore a headless `gptel-agent' buffer from RUNTIME-META plist.
+  "Restore a headless `gptel-agent' buffer from RUNTIME-META and SPEC.
 Loads into a fresh buffer with `enable-local-variables' restricted to
 `:safe' and `enable-local-eval' disabled so agent-authored transcripts
 cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
@@ -1142,7 +1216,7 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
     (unless (and (stringp path) (file-readable-p path))
       (user-error "Transcript file is not readable: %S" path))
     (let* ((full (expand-file-name path))
-           (enable-local-variables :safe)
+           (enable-local-variables nil)
            (enable-local-eval nil)
            (buf (generate-new-buffer
                  (generate-new-buffer-name
@@ -1157,6 +1231,7 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
         (set-auto-mode t)
         (when (and (fboundp 'gptel-mode) (not (bound-and-true-p gptel-mode)))
           (gptel-mode 1))
+        ;; Never honor untrusted file-local preset/backend/tool vars.
         (setq-local agent-shell-queue-runtime-id 'gptel-agent)
         (setq-local agent-shell-queue-runtime-gptel--headless-p t)
         (setq-local agent-shell-queue-runtime-gptel--session-id
@@ -1175,6 +1250,11 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
                        buf gptel-tools)))
         (add-hook 'kill-buffer-hook
                   #'agent-shell-queue-runtime-gptel--on-kill-buffer nil t))
+      ;; Restore explicit trusted metadata before applying policy.
+      (let ((restore-cfg (list :backend (plist-get runtime-meta :backend)
+                               :model-id (plist-get runtime-meta :model)
+                               :preset (plist-get runtime-meta :preset))))
+        (agent-shell-queue-runtime-gptel--configure buf restore-cfg))
       (when spec
         (agent-shell-queue-runtime-gptel--configure buf spec))
       (agent-shell-queue-runtime-gptel--apply-policy
@@ -1201,6 +1281,36 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
       (setq-local default-directory (file-name-as-directory dir)))
     buf))
 
+(defun agent-shell-queue-runtime-gptel--resolve-mcp-enabled (spec task-spec role)
+  "Resolve whether MCP tools should be enabled from SPEC, TASK-SPEC, and ROLE."
+  (cond
+   ((plist-member spec :mcp-enabled) (plist-get spec :mcp-enabled))
+   ((plist-member task-spec :mcp-enabled) (plist-get task-spec :mcp-enabled))
+   (role t)
+   (t nil)))
+
+(defun agent-shell-queue-runtime-gptel--attach-mcp (buf spec task-spec profile role)
+  "Attach scoped/gated MCP tools to BUF per SPEC, TASK-SPEC, PROFILE, and ROLE."
+  (when (fboundp 'mcpkit-gptel-setup-session)
+    (let ((eff-role (or role (and profile
+                                  (plist-get
+                                   (agent-shell-queue-permissions-get-profile
+                                    profile)
+                                   :mcp-role))))
+          (gated-opts (when (or (plist-member spec :mcp-gated)
+                                (plist-member task-spec :mcp-gated))
+                        (list :gated (if (plist-member spec :mcp-gated)
+                                         (plist-get spec :mcp-gated)
+                                       (plist-get task-spec :mcp-gated))))))
+      (apply #'mcpkit-gptel-setup-session
+             buf
+             :role eff-role
+             :allowed-tools (plist-get spec :mcp-allowed-tools)
+             :denied-tools (plist-get spec :mcp-denied-tools)
+             (append (when (plist-member spec :mcp-services)
+                       (list :services (plist-get spec :mcp-services)))
+                     gated-opts)))))
+
 (defun agent-shell-queue-runtime-gptel--spawn (spec)
   "Spawn and configure a headless `gptel-agent' session from SPEC plist."
   (let* ((task-profile (plist-get spec :task-profile))
@@ -1215,13 +1325,8 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
          (profile (or (plist-get spec :permission-profile)
                       (plist-get task-spec :permission-profile)))
          (role (plist-get spec :role))
-         (mcp-enabled (cond
-                       ((plist-member spec :mcp-enabled)
-                        (plist-get spec :mcp-enabled))
-                       ((plist-member task-spec :mcp-enabled)
-                        (plist-get task-spec :mcp-enabled))
-                       (role t)
-                       (t nil)))
+         (mcp-enabled (agent-shell-queue-runtime-gptel--resolve-mcp-enabled
+                       spec task-spec role))
          (buf (agent-shell-queue-runtime-gptel--spawn-buffer spec)))
     (agent-shell-queue-runtime-gptel-ensure-presets)
     (with-current-buffer buf
@@ -1234,10 +1339,6 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
       (setq-local agent-shell-queue-runtime-gptel--transcript-path
                   (plist-get spec :transcript-path))
       (agent-shell-queue-runtime-gptel--apply-preset-local preset)
-      (setq-local gptel-confirm-tool-calls nil)
-      (when headless
-        (setq-local gptel-use-header-line nil)
-        (setq-local header-line-format nil))
       (add-hook 'kill-buffer-hook
                 #'agent-shell-queue-runtime-gptel--on-kill-buffer nil t))
     ;; Apply task defaults, then explicit caller overrides (preset already applied).
@@ -1253,22 +1354,9 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
         (setq-local gptel-use-header-line nil)
         (setq-local header-line-format nil)))
     ;; Optionally attach scoped/gated MCP tools.
-    (when (and mcp-enabled (fboundp 'mcpkit-gptel-setup-session))
-      (apply #'mcpkit-gptel-setup-session
-             buf
-             (plist-get spec :mcp-services)
-             :role (or role (and profile
-                                 (plist-get
-                                  (agent-shell-queue-permissions-get-profile
-                                   profile)
-                                  :mcp-role)))
-             :allowed-tools (plist-get spec :mcp-allowed-tools)
-             :denied-tools (plist-get spec :mcp-denied-tools)
-             (when (or (plist-member spec :mcp-gated)
-                       (plist-member task-spec :mcp-gated))
-               (list :gated (if (plist-member spec :mcp-gated)
-                                (plist-get spec :mcp-gated)
-                              (plist-get task-spec :mcp-gated))))))
+    (when mcp-enabled
+      (agent-shell-queue-runtime-gptel--attach-mcp
+       buf spec task-spec profile role))
     ;; Wrap interactive tools for headless safety.
     (when headless
       (with-current-buffer buf
@@ -1277,11 +1365,13 @@ cannot run arbitrary local code.  Defaults to `leaf-readonly' policy."
                       (agent-shell-queue-runtime-gptel--wrap-headless-tools
                        buf gptel-tools)))))
     ;; Enforce permission and task-profile tool allowlists deterministically.
-    (when (or profile (plist-get spec :allowed-tools)
+    ;; Headless sessions always receive at least `leaf-readonly' so `Eval'
+    ;; and mutating tools cannot run ungated.
+    (when (or headless profile (plist-get spec :allowed-tools)
               (plist-get task-spec :tools)
               (plist-get task-spec :allowed-commands))
       (agent-shell-queue-runtime-gptel--apply-policy
-       buf (or profile 'leaf-worktree)
+       buf (or profile (if headless 'leaf-readonly 'leaf-worktree))
        (list :worktree (buffer-local-value 'default-directory buf)
              :sandbox-active (plist-get spec :sandbox-active)
              :headless headless

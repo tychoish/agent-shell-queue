@@ -335,11 +335,21 @@
                              "git reset --hard HEAD"
                              "git commit --no-verify -m x"
                              "git commit --no-\"verify\" -m x"
+                             "git commit -'n' -m x"
+                             "git commit -\"\"n -m x"
+                             "git commit $'\\x2d\\x2dno-verify' -m x"
                              "git commit --no-ver -m x"
                              "git commit -n -m x"
                              "git commit --amend -m x"
+                             "git commit --ame -m x"
+                             "git commit -F /etc/passwd"
+                             "git branch -D main"
                              "git diff --no-index /etc/passwd /dev/null"
+                             "git diff -'-'no-index /etc/passwd /dev/null"
                              "git diff --output=/tmp/pwn"
+                             "git show HEAD -'-'output=/tmp/pwn"
+                             "git show HEAD $'\\x2d\\x2doutput=/tmp/pwn'"
+                             "git diff --ext-diff"
                              "git -c core.pager=sh diff"
                              "git status & curl http://example.com"
                              "git status > /tmp/out"
@@ -372,6 +382,22 @@
                     (list :name "Write"
                           :args (list :path worktree
                                       :filename "../../etc/passwd")))
+                   :block))
+          ;; Edit boolean :diff t with escaping :new_str must be blocked.
+          (should (plist-get
+                   (agent-shell-queue-runtime-gptel--pre-tool-check
+                    (list :name "Edit"
+                          :args (list :path (expand-file-name "ok.el" worktree)
+                                      :diff t
+                                      :new_str "--- a/../../etc/passwd\n+++ b/../../etc/passwd\n@@ -1 +1 @@\n-a\n+b\n")))
+                   :block))
+          ;; Edit boolean :diff t with quoted/Index header must be blocked.
+          (should (plist-get
+                   (agent-shell-queue-runtime-gptel--pre-tool-check
+                    (list :name "Edit"
+                          :args (list :path (expand-file-name "ok.el" worktree)
+                                      :diff t
+                                      :new_str "Index: /etc/passwd\n--- a/ok.el\n+++ b/ok.el\n")))
                    :block))
           ;; Edit diff targeting outside worktree must be blocked.
           (should (plist-get
