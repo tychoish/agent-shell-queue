@@ -2786,7 +2786,7 @@ is void: https://... when the command was invoked on an aborted item."
 ;;; agent-shell-queue-fork-session
 
 (defmacro agent-shell-queue-test/with-fork-stubs (new-buf-name &rest body)
-  "Execute BODY with session-creation stubbed to return a buffer named NEW-BUF-NAME.
+  "Execute BODY with session creation stubbed to return NEW-BUF-NAME.
 Also stubs subscription management and `sit-for' to avoid side effects."
   (declare (indent 1))
   `(agent-shell-queue-test/isolate-no-sub
