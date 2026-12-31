@@ -107,7 +107,7 @@
 
 ;;; Session and Project Switching
 
-(defun agent-shell-menu--buffer-annotation (buf)
+(defun agent-shell-menu-buffer-annotation (buf)
   "Build an annotation string describing the agent-shell BUF.
 Includes the agent icon (when `agent-shell-show-config-icons' is non-nil),
 a color-coded status, the session title, cwd, context-usage percentage,
@@ -151,7 +151,7 @@ and time since last activity — a superset of what
      (annotated-completing-read
       (thread-last
 	bufs
-	(seq-map (lambda (buf) (cons (buffer-name buf) (agent-shell-menu--buffer-annotation buf)))))
+	(seq-map (lambda (buf) (cons (buffer-name buf) (agent-shell-menu-buffer-annotation buf)))))
       :prompt prompt
       :category 'agent-shell-buffer
       :require-match t
@@ -280,7 +280,7 @@ Optionally, get notified of completion with ON-SUCCESS function."
     (switch-to-buffer
      (get-buffer
       (annotated-completing-read
-       (seq-map (lambda (buf) (cons (buffer-name buf) (agent-shell-menu--buffer-annotation buf)))
+       (seq-map (lambda (buf) (cons (buffer-name buf) (agent-shell-menu-buffer-annotation buf)))
                 bufs)
        :prompt "project session =>"
        :category 'agent-shell-buffer

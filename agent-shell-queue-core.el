@@ -1359,6 +1359,13 @@ Preserve bucket and item order; nil filters match all entries."
             (push (cons (car bucket) item) items)))))
     (nreverse items)))
 
+(defun agent-shell-queue-set-item-status (item status)
+  "Set STATUS on queue ITEM and return STATUS.
+Signals `user-error' if ITEM is not an `agent-shell-queue-item'."
+  (unless (agent-shell-queue-item-p item)
+    (user-error "Expected an `agent-shell-queue-item': %S" item))
+  (setf (agent-shell-queue-item-status item) status))
+
 (defun agent-shell-queue-find-item (&optional prompt)
   "Interactively pick a queue item and return its (BUF-NAME . ITEM) pair.
 Uses `annotated-completing-read' with item IDs and prompts as annotations.

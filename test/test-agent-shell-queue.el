@@ -5352,3 +5352,11 @@ leaving sessions that were already individually paused beforehand untouched."
           (should-not agent-shell-display-action))
       (agent-shell-queue-global-mode -1)
       (setq agent-shell-display-action orig-action))))
+
+(ert-deftest test-asq-queue-set-item-status ()
+  (let ((item (agent-shell-queue-test/make-item "s-1" "hi" 'queued)))
+    (should (eq (agent-shell-queue-set-item-status item 'blocked.dep)
+                'blocked.dep))
+    (should (eq (agent-shell-queue-item-status item) 'blocked.dep))
+    (should-error (agent-shell-queue-set-item-status 'not-an-item 'queued)
+                  :type 'user-error)))

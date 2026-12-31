@@ -212,7 +212,7 @@ produced 'Each alist entry must be a cons cell; got: #<buffer ...>'."
          (captured nil))
     (unwind-protect
         (cl-letf (((symbol-function 'agent-shell-buffers) (lambda () (list mock-buf)))
-                  ((symbol-function 'agent-shell-menu--buffer-annotation) (lambda (_) "ann"))
+                  ((symbol-function 'agent-shell-menu-buffer-annotation) (lambda (_) "ann"))
                   ((symbol-function 'annotated-completing-read)
                    (lambda (table &rest _)
                      (setq captured table)
@@ -526,7 +526,7 @@ not a raw buffer list or a single annotation string."
     (unwind-protect
         (cl-letf (((symbol-function 'agent-shell-menu-project-buffers)
                    (lambda () (list other)))
-                  ((symbol-function 'agent-shell-menu--buffer-annotation) (lambda (_) "ann"))
+                  ((symbol-function 'agent-shell-menu-buffer-annotation) (lambda (_) "ann"))
                   ((symbol-function 'annotated-completing-read)
                    (lambda (table &rest _)
                      (setq captured-table table)
